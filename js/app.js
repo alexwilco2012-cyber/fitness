@@ -19,7 +19,8 @@ const range = ex => (ex.lo === ex.hi ? `${ex.lo}` : `${ex.lo}–${ex.hi}`) + (ex
 const restText = ex => (ex.rest ? (ex.rest >= 120 ? `${ex.rest / 60} min rest` : `${ex.rest} sec rest`) + (/[ab]$/.test(ex.tag) ? ' after the pair' : '') : `straight to ${ex.next}`);
 
 const finished = () => store.list('sessions').filter(s => s.end).sort((a, b) => a.start - b.start);
-const active = () => store.list('sessions').find(s => !s.end) || null;
+// A session with no stage was left open by the November version, so it is not offered again.
+const active = () => store.list('sessions').find(s => !s.end && s.stage) || null;
 // The next session in order, starting again from A when a new stage begins.
 function nextType() {
   const stage = life.stageAt(today()), { order } = STAGES[stage];
@@ -180,15 +181,21 @@ function howBlock(ex, summary, extra = '') {
     ${extra}
     <a href="${demo}" target="_blank" rel="noopener">Watch a demo on YouTube</a></details>`;
 }
-const weights = () => store.list('body').filter(b => b.weight).sort((a, b) => a.date.localeCompare(b.date));
+const measurements = () => store.list('body').sort((a, b) => a.date.localeCompare(b.date));
+// Weight, waist and lifts are measured from the first entry on or after the start date.
+// Earlier ones stay saved. Until that day the latest one is still shown, with no change worked out.
+const counted = () => measurements().filter(b => life.started(b.date));
+const startDay = () => fmt(START, { weekday: 'long', day: 'numeric', month: 'long' });
 const signed = n => `${n > 0 ? '+' : n < 0 ? '−' : ''}${show(Math.abs(n))}`;
 function weightCard() {
-  const w = weights();
+  const begun = life.started(today());
+  const w = (begun ? counted() : measurements().slice(-1)).filter(b => b.weight);
   const first = w[0], last = w[w.length - 1];
   const goal = store.state.settings.goalWeight;
-  let line = 'Log your weight to start the tracker.';
+  let line = begun ? 'Log your weight to set your starting point.' : `Tracking starts ${startDay()}.`;
   if (last) {
     const parts = [`Last logged ${last.date === today() ? 'today' : fmt(last.date, { weekday: 'short', day: 'numeric', month: 'short' })}`];
+    if (!begun) parts.push(`tracking starts ${startDay()}`);
     if (w.length > 1) parts.push(`${signed(last.weight - first.weight)} kg since ${fmt(first.date, { day: 'numeric', month: 'short' })}`);
     if (goal && last.weight > goal) parts.push(`${show(last.weight - goal)} kg to goal`);
     line = parts.join(' · ');
@@ -199,7 +206,7 @@ function weightCard() {
     <p class="muted small" style="margin-top:6px">${line}</p></div>`;
 }
 function weightStats() {
-  const w = weights();
+  const w = counted().filter(b => b.weight);
   if (!w.length) return '';
   const first = w[0], last = w[w.length - 1];
   const goal = store.state.settings.goalWeight;
@@ -207,7 +214,7 @@ function weightStats() {
   return `<div class="stats">${tile('Start', show(first.weight))}${tile('Now', show(last.weight))}${tile('Change', signed(last.weight - first.weight))}${tile('To goal', goal ? (last.weight > goal ? show(last.weight - goal) : 'Reached') : '–')}</div>`;
 }
 function lineChart(points, unit, goal = null) {
-  if (!points.length) return '<p class="muted small">Nothing logged yet.</p>';
+  if (!points.length) return `<p class="muted small">${life.started(today()) ? 'Nothing logged yet.' : `Starts ${startDay()}.`}</p>`;
   if (points.length === 1) return `<p class="small"><b>${show(points[0].y)} ${unit}</b> <span class="muted">on ${fmt(points[0].x, { day: 'numeric', month: 'short' })}. One more entry draws the trend.</span></p>`;
   const W = 340, H = 150, L = 36, R = 48, T = 12, B = 22;
   const xs = points.map(p => parse(p.x).getTime());
@@ -397,11 +404,12 @@ const views = {
   },
 
   progress() {
-    const body = store.list('body').sort((a, b) => a.date.localeCompare(b.date));
+    const body = counted(), begun = life.started(today());
+    const entries = begun ? body : measurements().slice(-1); // before the start, the latest one can still be put right
     const weight = body.filter(b => b.weight).map(b => ({ x: b.date, y: b.weight }));
     const waist = body.filter(b => b.waist).map(b => ({ x: b.date, y: b.waist }));
     const tracked = ALL_EXERCISES.filter(e => !e.optional);
-    const liftPts = finished().map(s => {
+    const liftPts = finished().filter(s => life.started(s.date)).map(s => {
       const sets = (s.sets[liftSel] || []).filter(x => x.done && x.w);
       return sets.length ? { x: s.date, y: Math.max(...sets.map(x => x.w)) } : null;
     }).filter(Boolean);
@@ -414,12 +422,12 @@ const views = {
     const reviews = store.state.settings.reviews || {};
     const reviewCards = REVIEW_DATES.map(d => `<div class="card"><h3>Review · ${fmt(d, { weekday: 'long', day: 'numeric', month: 'long' })}</h3>
       ${REVIEW_QUESTIONS.map((q, i) => `<label class="check"><input type="checkbox" data-review="${d}" data-i="${i}" ${reviews[d]?.[i] ? 'checked' : ''}><span>${esc(q)}</span></label>`).join('')}</div>`).join('');
-    const latest = body[body.length - 1];
+    const latest = entries[entries.length - 1];
     return `<div class="head"><div><h1>Progress</h1><div class="sub">Sessions done is the score that matters.</div></div></div>
       <div class="card"><h3>Log a measurement</h3>
         <div class="grid2"><label class="field">Weight, kg<input id="b-weight" type="text" inputmode="decimal" placeholder="${latest?.weight ? show(latest.weight) : ''}"></label>
         <label class="field">Waist at navel, cm<input id="b-waist" type="text" inputmode="decimal" placeholder="${latest?.waist ? show(latest.waist) : ''}"></label></div>
-        <div class="row" style="margin-top:10px"><input id="b-date" type="date" value="${today()}" max="${today()}" aria-label="Date"><button class="btn primary" data-act="body-save">Save</button></div></div>
+        <div class="row" style="margin-top:10px"><input id="b-date" type="date" value="${today()}"${begun ? ` min="${START}"` : ''} max="${today()}" aria-label="Date"><button class="btn primary" data-act="body-save">Save</button></div></div>
       <div class="card"><h3>Body weight, kg</h3>${weightStats()}${lineChart(weight, 'kg', weight.length > 1 ? store.state.settings.goalWeight : null)}</div>
       <div class="card"><h3>Waist, cm</h3>${lineChart(waist, 'cm')}</div>
       <div class="card"><h3>Heaviest set per session, kg</h3>
@@ -427,7 +435,7 @@ const views = {
         ${lineChart(liftPts, 'kg')}</div>
       <div class="card"><h3>Sessions by week</h3><div class="weeks">${weeks}</div></div>
       ${reviewCards}
-      ${body.length ? `<div class="card"><h3>Measurements</h3>${body.slice().reverse().slice(0, 20).map(b => `<div class="item"><div class="grow"><div class="name">${fmt(b.date, { weekday: 'short', day: 'numeric', month: 'short' })}</div></div>
+      ${entries.length ? `<div class="card"><h3>Measurements</h3>${entries.slice().reverse().slice(0, 20).map(b => `<div class="item"><div class="grow"><div class="name">${fmt(b.date, { weekday: 'short', day: 'numeric', month: 'short' })}</div></div>
         <div class="val">${b.weight ? `${show(b.weight)} kg` : ''}${b.weight && b.waist ? ' · ' : ''}${b.waist ? `${show(b.waist)} cm` : ''}</div>
         <button class="icon-btn" data-act="body-del" data-id="${b.id}" aria-label="Delete measurement">×</button></div>`).join('')}</div>` : ''}`;
   },
@@ -806,6 +814,7 @@ const actions = {
   'body-save'() {
     const weight = toNum($('#b-weight').value), waist = toNum($('#b-waist').value), date = $('#b-date').value || today();
     if (weight == null && waist == null) { alert('Enter a weight, a waist measurement, or both.'); return; }
+    if (life.started(today()) && !life.started(date)) { alert(`Choose a date from ${startDay()} on.`); return; }
     const prev = store.state.body[date];
     const rec = { id: date, date, weight: prev && !prev.del ? prev.weight : null, waist: prev && !prev.del ? prev.waist : null };
     if (weight != null) rec.weight = weight;
