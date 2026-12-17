@@ -450,11 +450,10 @@ const views = {
         <td class="r num">${lw ? `${show(round25(lw * 0.7))}–${show(round25(lw * 0.75))}` : '–'}</td></tr>`;
     }).join('');
     return `<div class="head"><div><h1>More</h1><div class="sub">Targets, starting weights, sync and the programme notes</div></div></div>
-      <div class="card"><h3>Points, money and sleep</h3>
+      <div class="card"><h3>Points and money</h3>
         <div class="grid2"><label class="field">Weekly spending budget, £<input type="text" inputmode="decimal" data-set="budget" value="${show(s.budget)}" placeholder="104"></label>
         <label class="field">Weekly points target<input type="text" inputmode="numeric" data-set="target" value="${show(s.target)}" placeholder="80% of a perfect week"></label></div>
-        <label class="field" style="margin-top:10px">Reward for hitting the target<input type="text" data-text="reward" maxlength="80" value="${esc(s.reward)}" placeholder="e.g. Saturday takeaway"></label>
-        <label class="field" style="margin-top:10px">Lights out<input type="time" data-text="lights" value="${esc(s.lights || '21:30')}"></label></div>
+        <label class="field" style="margin-top:10px">Reward for hitting the target<input type="text" data-text="reward" maxlength="80" value="${esc(s.reward)}" placeholder="e.g. Saturday takeaway"></label></div>
       <div class="card"><h3>Rank rewards</h3>
         <p class="muted small" style="margin-bottom:10px">Something real to look forward to at three of the ranks.</p>
         <div class="stack">${RANKS.filter(r => r.reward).map(r => `<label class="field">${r.name}, ${r.at} sessions<input type="text" data-text="${r.reward}" maxlength="80" value="${esc(s[r.reward])}" placeholder="Choose a reward"></label>`).join('')}</div></div>
@@ -633,7 +632,7 @@ function drawRest() {
   el.hidden = false;
   el.classList.toggle('up', up);
   el.innerHTML = `<span class="t">${Math.floor(shown / 60)}:${pad(shown % 60)}</span><span class="l">${up ? 'Go' : esc(rest.label)}</span>
-    ${up ? '' : '<button data-act="rest-add">+15s</button>'}<button data-act="rest-skip">${up ? 'OK' : 'Skip'}</button>`;
+    ${up ? '' : '<button data-act="rest-cut" aria-label="Take off 15 seconds">−15s</button><button data-act="rest-add" aria-label="Add 15 seconds">+15s</button>'}<button data-act="rest-skip">${up ? 'OK' : 'Skip'}</button>`;
 }
 setInterval(() => { if (rest) drawRest(); }, 500);
 
@@ -760,6 +759,8 @@ const actions = {
     rest = null; drawRest(); render();
   },
   'session-del'(el) { if (confirm('Delete this session from your history? Its points and its place in your streak go too.')) { store.remove('sessions', el.dataset.id); render(); } },
+  // Taken down to nothing, the rest is over. It was pressed by hand, so it does not beep.
+  'rest-cut'() { if (rest) { const now = Date.now(); rest.end = Math.max(now, rest.end - 15000); if (rest.end === now) rest.rung = true; drawRest(); } },
   'rest-add'() { if (rest) { rest.end += 15000; drawRest(); } },
   'rest-skip'() { rest = null; drawRest(); },
 

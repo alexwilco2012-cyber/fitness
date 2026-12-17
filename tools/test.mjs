@@ -75,12 +75,17 @@ test('stage 1 is Monday and Wednesday, with no Christmas Day or New Year session
   assert.deepEqual(life.weekSlots('2026-12-28'), ['2026-12-28', '2026-12-30']);
   assert.deepEqual(life.weekSlots('2027-01-04'), ['2027-01-04', '2027-01-06', '2027-01-08']);
 });
-test('gym is at 17:45, and Roo has a 05:45 walk but no evening walk', () => {
+test('gym is at 17:45, the morning with Roo has no set time and comes first, and there is no evening walk or lights out', () => {
   at('2026-12-21');
   const time = (d, id) => life.tasksFor(d).find(t => t.id === id)?.t;
   assert.equal(time('2026-12-21', 'gym'), '17:45');
   for (let d = '2026-12-17'; d < '2026-12-31'; d = addDays(d, 1)) assert.equal(time(d, 'walk_pm'), undefined);
-  assert.equal(time('2026-12-22', 'walk_am'), '05:45');
+  for (let d = '2026-12-21'; d < '2026-12-28'; d = addDays(d, 1)) {
+    const list = life.tasksFor(d);
+    assert.equal(list[0].id, d < '2026-12-26' ? 'walk_am' : 'out_am');
+    assert.equal(list[0].t, '');
+    assert.ok(!list.some(k => k.id === 'lights'));
+  }
   // Days before the change keep the evening walk, so points already earned stay.
   assert.equal(time('2026-12-16', 'walk_pm'), '17:30');
   assert.equal(time('2026-12-13', 'walk_pm'), '17:45');

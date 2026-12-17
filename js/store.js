@@ -8,7 +8,7 @@ const COLLECTIONS = ['sessions', 'food', 'favs', 'body', 'days', 'weeks', 'admin
 
 const blank = () => ({
   v: 1,
-  settings: { t: 0, kcal: null, proteinMin: 175, proteinMax: 220, goalWeight: 110, lastWeights: {}, reviews: {}, budget: 104, target: null, reward: '', lights: '21:30' },
+  settings: { t: 0, kcal: null, proteinMin: 175, proteinMax: 220, goalWeight: 110, lastWeights: {}, reviews: {}, budget: 104, target: null, reward: '' },
   sessions: {}, food: {}, favs: {}, body: {}, days: {}, weeks: {}, admin: {},
 });
 

@@ -150,12 +150,12 @@ export function tasksFor(date) {
     });
   }
   if (d <= 3) {
-    out.push({ id: 'walk_am', t: '05:45', name: 'Walk Roo, then her breakfast', meta: '30 minutes. Back by 06:15 to get ready, leave for work at 07:00.', pts: 10 });
+    out.push({ id: 'walk_am', t: '', name: 'Walk Roo, then her breakfast', meta: '30 minutes, before work.', pts: 10 });
     if (date < NO_PM_WALK) out.push({ id: 'walk_pm', t: '17:30', name: 'Evening walk with Roo', meta: 'Straight after getting home.', pts: 10 });
   } else if (d === 4) {
-    out.push({ id: 'walk_am', t: '06:45', name: 'Walk Roo, then her breakfast', meta: '30 minutes. Working from home today.', pts: 10 });
+    out.push({ id: 'walk_am', t: '', name: 'Walk Roo, then her breakfast', meta: '30 minutes. Working from home today.', pts: 10 });
   } else {
-    out.push({ id: 'out_am', t: '08:30', name: 'Morning out with Roo', meta: 'An hour or more, with Anna.', pts: 15 });
+    out.push({ id: 'out_am', t: '', name: 'Morning out with Roo', meta: 'An hour or more, with Anna.', pts: 15 });
     if (date < NO_PM_WALK) out.push({ id: 'walk_pm', t: d === 5 ? '17:30' : '17:45', name: 'Evening walk with Roo', meta: 'With Anna.', pts: 10 });
   }
   if (d === 6) out.push({ id: 'checkin', t: '17:30', name: 'Week check-in', meta: 'Look back, set next week’s goals, enter the spending total.', pts: 15 });
@@ -165,12 +165,7 @@ export function tasksFor(date) {
     id: 'protein', t: '20:00', name: 'Protein target hit', pts: 10, auto: !!min && got >= min, locked: !!min,
     meta: min ? `${got} of ${min} g logged. Ticks itself at ${min} g.` : 'Tick it when you have hit your target.',
   });
-  if (d <= 3 || d === 6) {
-    out.push({
-      id: 'lights', t: s.lights || '21:30', name: 'Lights out', pts: 10,
-      meta: d === 3 ? 'Up for the 06:45 walk tomorrow.' : 'Up at 05:30 for the 05:45 walk tomorrow.',
-    });
-  }
+  // Roo's morning has no set time, so it comes first.
   return out.sort((a, b) => a.t.localeCompare(b.t));
 }
 
