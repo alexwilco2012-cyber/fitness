@@ -59,13 +59,15 @@ test('stage 1 is Monday and Wednesday, with no Christmas Day or New Year session
   assert.deepEqual(life.weekSlots('2026-12-28'), ['2026-12-28', '2026-12-30']);
   assert.deepEqual(life.weekSlots('2027-01-04'), ['2027-01-04', '2027-01-06', '2027-01-08']);
 });
-test('gym is at 17:45 and Roo’s walk moves to 18:15 on gym evenings only', () => {
+test('gym is at 17:45, and Roo has a 05:45 walk but no evening walk', () => {
   at('2026-12-21');
   const time = (d, id) => life.tasksFor(d).find(t => t.id === id)?.t;
-  assert.deepEqual([time('2026-12-21', 'gym'), time('2026-12-21', 'walk_pm')], ['17:45', '18:15']);
-  assert.equal(time('2026-12-22', 'walk_pm'), '17:30');
+  assert.equal(time('2026-12-21', 'gym'), '17:45');
+  for (let d = '2026-12-17'; d < '2026-12-31'; d = addDays(d, 1)) assert.equal(time(d, 'walk_pm'), undefined);
   assert.equal(time('2026-12-22', 'walk_am'), '05:45');
+  // Days before the change keep the evening walk, so points already earned stay.
   assert.equal(time('2026-12-16', 'walk_pm'), '17:30');
+  assert.equal(time('2026-12-13', 'walk_pm'), '17:45');
   assert.equal(time('2027-01-08', 'gym'), '12:30');
 });
 test('a perfect run is 34 sessions, every rank on the planned date, and stage 3 on time', () => {

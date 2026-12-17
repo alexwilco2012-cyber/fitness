@@ -127,6 +127,10 @@ const manual = date => {
   return r && !r.del && r.done ? r.done : {};
 };
 
+// Roo has no regular evening walk: she only goes out if she missed her big walk in the day. Days before
+// this date keep the old evening walk, so points already earned stay.
+const NO_PM_WALK = '2026-12-17';
+
 export function tasksFor(date) {
   const d = dow(date), s = store.state.settings, out = [];
   if (date === SETUP) {
@@ -146,13 +150,13 @@ export function tasksFor(date) {
     });
   }
   if (d <= 3) {
-    out.push({ id: 'walk_am', t: '05:45', name: 'Walk Roo, then her breakfast', meta: '45 minutes. Get ready from 06:30, leave for work at 07:00.', pts: 10 });
-    out.push({ id: 'walk_pm', t: gym ? '18:15' : '17:30', name: 'Evening walk with Roo', meta: gym ? 'After the gym.' : 'Straight after getting home.', pts: 10 });
+    out.push({ id: 'walk_am', t: '05:45', name: 'Walk Roo, then her breakfast', meta: '30 minutes. Back by 06:15 to get ready, leave for work at 07:00.', pts: 10 });
+    if (date < NO_PM_WALK) out.push({ id: 'walk_pm', t: '17:30', name: 'Evening walk with Roo', meta: 'Straight after getting home.', pts: 10 });
   } else if (d === 4) {
     out.push({ id: 'walk_am', t: '06:45', name: 'Walk Roo, then her breakfast', meta: '30 minutes. Working from home today.', pts: 10 });
   } else {
     out.push({ id: 'out_am', t: '08:30', name: 'Morning out with Roo', meta: 'An hour or more, with Anna.', pts: 15 });
-    out.push({ id: 'walk_pm', t: d === 5 ? '17:30' : '17:45', name: 'Evening walk with Roo', meta: 'With Anna.', pts: 10 });
+    if (date < NO_PM_WALK) out.push({ id: 'walk_pm', t: d === 5 ? '17:30' : '17:45', name: 'Evening walk with Roo', meta: 'With Anna.', pts: 10 });
   }
   if (d === 6) out.push({ id: 'checkin', t: '17:30', name: 'Week check-in', meta: 'On the Week tab: look back, set next week’s goals, enter the spending total.', pts: 15 });
 
