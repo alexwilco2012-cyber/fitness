@@ -133,7 +133,7 @@ function gameCard(full) {
     : `This week’s quest: ${q.done} of ${plural(q.of, 'session')}. Worth +${life.QUEST_PTS}`;
   const ladder = RANKS.map(r => {
     const prize = rewardOf(r), got = g.total >= r.at;
-    return `<div class="rk${got ? ' got' : ''}"><span class="num">${r.at}</span><div class="grow"><div class="nm">${r.name}</div>${r.reward ? `<div class="meta">${prize ? `${got ? 'You have earned' : 'Reward'}: ${esc(prize)}` : 'Reward not set. Choose one under More.'}</div>` : ''}</div>${got ? CHECK : ''}</div>`;
+    return `<div class="rk${got ? ' got' : ''}"><span class="num">${r.at}</span><div class="grow"><div class="nm">${r.name}</div>${r.reward ? `<div class="meta">${prize ? `${got ? 'You have earned' : 'Reward'}: ${esc(prize)}` : '<a href="#settings">Choose a reward</a>'}</div>` : ''}</div>${got ? CHECK : ''}</div>`;
   }).join('');
   return `<div class="card game"><div class="row between"><h3 style="margin:0">Training rank</h3>${shieldRow(g.shields)}</div>
     <div class="row between" style="align-items:baseline;margin-top:6px"><span class="big">${g.rank ? g.rank.name : 'Unranked'}</span><span class="muted small">Streak <b class="num">${g.streak}</b>${g.best > g.streak ? ` · best ${g.best}` : ''}</span></div>
@@ -294,8 +294,8 @@ const views = {
     }).join('');
     const reward = (store.state.settings.reward || '').trim();
     const rewardLine = wp >= wt
-      ? `<p class="reward won">Target hit with ${wp} points.${reward ? ` You have earned: ${esc(reward)}.` : ' Set a reward under More.'}</p>`
-      : `<p class="reward">${reward ? `Reward at ${wt} points: ${esc(reward)}.` : 'No reward set. Choose one under More, so the target is worth hitting.'}</p>`;
+      ? `<p class="reward won">Target hit with ${wp} points.${reward ? ` You have earned: ${esc(reward)}.` : ' <a href="#settings">Choose a reward</a>'}</p>`
+      : `<p class="reward">${reward ? `Reward at ${wt} points: ${esc(reward)}.` : '<a href="#settings">Choose a reward</a>'}</p>`;
 
     const w = life.weekRec(m);
     const goals = w.goals.map((g, i) => `<div class="tl${g.d ? ' done' : ''}"><div class="grow"><div class="nm">${esc(g.t)}</div></div>
@@ -459,8 +459,8 @@ const views = {
       <div class="card"><h3>Starting weights</h3>
         <p class="muted small" style="margin-bottom:8px">Only for lifts that first appear after stage 1. Enter your last working weight from Hevy and the app starts you at 70–75% of it. Everything in stage 1 starts by feel.</p>
         <table class="plain"><tr><th>Lift</th><th class="r">Last, kg</th><th class="r">Start</th></tr>${rows}</table></div>
-      <div class="card"><h3>Sync to your private GitHub repo</h3>
-        <p class="muted small" style="margin-bottom:10px">Without this, everything stays on this device only. With it, your log is saved as data.json in a private repo and shared between your phone and computer.</p>
+      <div class="card"><h3>Sync between devices</h3>
+        <p class="muted small" style="margin-bottom:10px">Keeps your log the same on your phone and computer, saved privately in your GitHub account. Without it, everything stays on this device.</p>
         <div class="stack"><label class="field">Repo<input type="text" id="sync-repo" value="${esc(cfg.repo || 'alexwilco2012-cyber/fitness-data')}" placeholder="username/fitness-data" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
         <label class="field">Access token<input type="password" id="sync-token" value="${esc(cfg.token)}" placeholder="github_pat_…" autocomplete="off"></label>
         <div class="row"><button class="btn primary grow" data-act="sync-save">Save and sync</button>${cfg.token ? '<button class="btn danger" data-act="sync-off">Turn off</button>' : ''}</div>

@@ -261,6 +261,7 @@ input[type=time] {
 .wkbars .col.full .track i { background: var(--good); }
 .reward { margin-top: 12px; font-size: 14px; color: var(--muted); }
 .reward.won { color: var(--good); font-weight: 600; }
+.reward a, .rk .meta a { color: var(--accent-text); font-weight: 600; }
 
 /* training rank */
 .shields { display: inline-flex; gap: 4px; }

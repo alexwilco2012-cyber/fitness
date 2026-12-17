@@ -137,7 +137,7 @@ export function tasksFor(date) {
     // Ticks itself once a session is logged that day; it can also be ticked by hand.
     const logged = store.list('sessions').some(s => s.end && s.date === SETUP);
     out.push({ id: 'gymsetup', t: '12:30', name: 'Garage setup', auto: logged, locked: logged, pts: 10,
-      meta: logged ? 'Session logged.' : 'Ten minutes to find your starting weights. Log it as Session A under Train and Monday’s weights fill themselves in.' });
+      meta: logged ? 'Session logged.' : 'Ten minutes to find your starting weights. Log it as Session A and Monday’s weights fill themselves in.' });
   }
   const gym = gymSlot(date);
   if (gym) {
@@ -158,7 +158,7 @@ export function tasksFor(date) {
     out.push({ id: 'out_am', t: '08:30', name: 'Morning out with Roo', meta: 'An hour or more, with Anna.', pts: 15 });
     if (date < NO_PM_WALK) out.push({ id: 'walk_pm', t: d === 5 ? '17:30' : '17:45', name: 'Evening walk with Roo', meta: 'With Anna.', pts: 10 });
   }
-  if (d === 6) out.push({ id: 'checkin', t: '17:30', name: 'Week check-in', meta: 'On the Week tab: look back, set next week’s goals, enter the spending total.', pts: 15 });
+  if (d === 6) out.push({ id: 'checkin', t: '17:30', name: 'Week check-in', meta: 'Look back, set next week’s goals, enter the spending total.', pts: 15 });
 
   const min = s.proteinMin, got = Math.round(idx.protein[date] || 0);
   out.push({
