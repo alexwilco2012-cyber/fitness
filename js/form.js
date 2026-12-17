@@ -98,6 +98,16 @@ export const FORM = {
     ],
     watch: ['Feet so far forward that your lower back rounds at the bottom.', 'Knees caving inwards.', 'Bouncing out of the bottom instead of the slow descent.'],
   },
+  smithbench: {
+    how: [
+      'Lie with your eyes just behind the bar. Feet flat on the floor, shoulder blades squeezed back and down into the bench.',
+      'Slide the bench until the bar comes down to your lower chest. Check it with the empty bar first.',
+      'Grip a little wider than your shoulders, so your forearms are vertical at the bottom.',
+      'Twist to unhook, lower under control, touch the chest lightly and press up.',
+      'Twist the bar back onto a hook to finish. You can do that at any height if a rep gets stuck.',
+    ],
+    watch: ['Bar landing near your neck. Move the bench, not your arms.', 'Elbows flared straight out to the sides.', 'Backside lifting off the bench.'],
+  },
   incline: {
     how: [
       'Lie with your eyes under the bar. Shoulder blades back and down into the bench.',

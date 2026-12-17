@@ -1,0 +1,193 @@
+// Checks the stages, streak, shields, ranks and points: node tools/test.mjs
+import assert from 'node:assert/strict';
+
+const mem = new Map();
+globalThis.localStorage = { getItem: k => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)) };
+const RealDate = Date;
+let now = '2026-12-17';
+globalThis.Date = class extends RealDate {
+  constructor(...a) { super(...(a.length ? a : [`${now}T18:00:00`])); }
+  static now() { return new RealDate(`${now}T18:00:00`).getTime(); }
+};
+
+const store = await import('../js/store.js');
+const life = await import('../js/life.js');
+const prog = await import('../js/programme.js');
+const { addDays } = await import('../js/util.js');
+
+let n = 0;
+const reset = () => { for (const c of ['sessions', 'food', 'days', 'weeks', 'admin']) store.state[c] = {}; };
+const at = d => { now = d; life.refresh(); };
+const train = (date, extra = {}) => {
+  const id = `s${n++}`, start = new RealDate(`${date}T17:45:00`).getTime();
+  store.state.sessions[id] = { id, date, type: 'A', start, end: start + 9e5, sets: {}, t: start, ...extra };
+  return id;
+};
+// Trains on every planned day from START up to and including `to`, except `skip`.
+const trainAll = (to, skip = []) => {
+  for (let d = prog.START; d <= to; d = addDays(d, 1)) {
+    at(d);
+    if (life.gymSlot(d) && !skip.includes(d)) train(d);
+  }
+  at(to);
+};
+let passed = 0;
+const test = (name, fn) => { reset(); now = '2026-12-17'; fn(); passed++; console.log(`ok  ${name}`); };
+const pick = (o, ...k) => Object.fromEntries(k.map(x => [x, o[x]]));
+
+test('before week 1 nothing is planned and nothing is owed', () => {
+  at('2026-12-17');
+  assert.equal(life.gymSlot('2026-12-16'), false);
+  assert.deepEqual(pick(life.game(), 'total', 'streak', 'shields'), { total: 0, streak: 0, shields: 0 });
+  assert.equal(life.quest('2026-12-14').of, 0);
+  assert.equal(life.tasksFor('2026-12-17').some(t => t.id === 'gym'), false);
+});
+test('setup day is on the plan, and a session logged then does not score', () => {
+  train('2026-12-18'); at('2026-12-18');
+  assert.equal(life.ptsFor('2026-12-18'), 10);
+  reset(); at('2026-12-18');
+  assert.equal(life.ptsFor('2026-12-18'), 0);
+  assert.equal(life.tasksFor('2026-12-18').find(t => t.id === 'gymsetup').locked, false);
+  train('2026-12-18');
+  at('2026-12-21');
+  assert.equal(life.game().total, 0);
+  assert.equal(life.slotSession('2026-12-21'), null);
+});
+test('stage 1 is Monday and Wednesday, with no Christmas Day or New Year session', () => {
+  at('2026-12-21');
+  assert.deepEqual(life.weekSlots('2026-12-21'), ['2026-12-21', '2026-12-23']);
+  assert.deepEqual(life.weekSlots('2026-12-28'), ['2026-12-28', '2026-12-30']);
+  assert.deepEqual(life.weekSlots('2027-01-04'), ['2027-01-04', '2027-01-06', '2027-01-08']);
+});
+test('gym is at 17:45 and Roo’s walk moves to 18:15 on gym evenings only', () => {
+  at('2026-12-21');
+  const time = (d, id) => life.tasksFor(d).find(t => t.id === id)?.t;
+  assert.deepEqual([time('2026-12-21', 'gym'), time('2026-12-21', 'walk_pm')], ['17:45', '18:15']);
+  assert.equal(time('2026-12-22', 'walk_pm'), '17:30');
+  assert.equal(time('2026-12-22', 'walk_am'), '05:45');
+  assert.equal(time('2026-12-16', 'walk_pm'), '17:30');
+  assert.equal(time('2027-01-08', 'gym'), '12:30');
+});
+test('a perfect run is 34 sessions, every rank on the planned date, and stage 3 on time', () => {
+  const when = {};
+  for (let d = prog.START; d <= '2027-03-12'; d = addDays(d, 1)) {
+    at(d); if (life.gymSlot(d)) train(d); at(d);
+    const r = life.game().rank; if (r && !when[r.name]) when[r.name] = d;
+  }
+  assert.deepEqual(when, { Recruit: '2026-12-21', Regular: '2026-12-30', Veteran: '2027-01-15', Elite: '2027-01-29', Champion: '2027-02-19', Legend: '2027-03-12' });
+  assert.deepEqual(pick(life.game(), 'total', 'streak', 'shields', 'next'), { total: 34, streak: 34, shields: 2, next: null });
+  assert.equal(life.stageAt('2027-01-04'), 2);
+  assert.equal(life.stageAt('2027-01-31'), 2);
+  assert.equal(life.stageAt('2027-02-01'), 3);
+});
+test('3 of 4 moves on, 2 of 4 repeats stage 1 for a fortnight', () => {
+  trainAll('2027-01-04', ['2026-12-23', '2027-01-04']);
+  assert.equal(life.stageAt('2027-01-04'), 2);
+  reset(); now = '2026-12-17';
+  trainAll('2027-01-04', ['2026-12-23', '2026-12-28', '2027-01-04']);
+  assert.equal(life.stageAt('2027-01-04'), 1);
+  assert.equal(life.isAgain('2027-01-04'), true);
+  assert.deepEqual(life.weekSlots('2027-01-04'), ['2027-01-04', '2027-01-06']);
+  assert.equal(life.stageAt('2027-01-18'), 2);
+});
+test('9 of 12 moves on, 8 of 12 repeats stage 2', () => {
+  const miss = ['2027-01-04', '2027-01-13', '2027-01-22'];
+  trainAll('2027-01-31', miss); at('2027-02-01');
+  assert.equal(life.stageAt('2027-02-01'), 3);
+  reset(); now = '2026-12-17';
+  trainAll('2027-01-31', [...miss, '2027-01-25']); at('2027-02-01');
+  assert.equal(life.stageAt('2027-02-01'), 2);
+  assert.equal(life.stageAt('2027-03-01'), 3);
+});
+test('a missed session stays open until Sunday, then breaks a streak with no shield', () => {
+  trainAll('2026-12-27', ['2026-12-23']);
+  assert.equal(life.game().streak, 1);
+  at('2026-12-28');
+  assert.equal(life.game().streak, 0);
+  assert.equal(life.game().best, 1);
+  assert.equal(life.game().total, 1);
+});
+test('a missed session can be made up later, or done early, in the same week', () => {
+  train('2026-12-21'); train('2026-12-27'); at('2026-12-28');
+  assert.deepEqual(pick(life.game(), 'total', 'streak'), { total: 2, streak: 2 });
+  assert.equal(life.quest('2026-12-21').won, true);
+  reset(); train('2026-12-21'); train('2026-12-22'); at('2026-12-22');
+  assert.equal(life.game().total, 2);
+  assert.ok(life.tasksFor('2026-12-23').find(t => t.id === 'gym').meta.includes('Tuesday'));
+});
+test('Monday missed, Wednesday done: Wednesday fills Wednesday', () => {
+  train('2026-12-23'); at('2026-12-23');
+  assert.equal(life.slotSession('2026-12-21'), null);
+  assert.ok(life.slotSession('2026-12-23'));
+});
+test('two in a day count once, and extra days do not score', () => {
+  train('2026-12-21'); train('2026-12-21'); train('2026-12-23'); train('2026-12-24'); train('2026-12-26'); at('2026-12-28');
+  assert.equal(life.game().total, 2);
+});
+test('six sessions earn a shield, and it saves the streak once', () => {
+  trainAll('2027-01-06');
+  assert.deepEqual(pick(life.game(), 'total', 'shields'), { total: 6, shields: 1 });
+  reset(); now = '2026-12-17';
+  trainAll('2027-01-17', ['2027-01-08', '2027-01-15']);
+  assert.deepEqual(pick(life.game(), 'total', 'streak', 'shields'), { total: 8, streak: 8, shields: 0 });
+  at('2027-01-18');
+  assert.deepEqual(pick(life.game(), 'total', 'streak', 'used'), { total: 8, streak: 0, used: 1 });
+});
+test('points: 30 a session, bonuses and quest on the week, never on the day’s maximum', () => {
+  train('2026-12-21', { full: true, sets: { ohp: [{ w: 20, r: 8, done: true }] } });
+  train('2026-12-23', { sets: { ohp: [{ w: 22.5, r: 8, done: true }], rdl: [{ w: 40, r: 8, done: true }] } });
+  at('2026-12-23');
+  assert.equal(life.ptsFor('2026-12-21'), 30);
+  assert.equal(life.gameWeekPts('2026-12-21'), 5 + 5 + 20);
+  assert.equal(life.weekPts('2026-12-21'), 60 + 30);
+  assert.equal(life.lifetime(), 90);
+  assert.equal(life.bonusFor(store.list('sessions')[1]).best, 'ohp');
+});
+test('setup weights count as the first weight for a new best', () => {
+  train('2026-12-18', { sets: { smithsquat: [{ w: 30, r: 8, done: true }] } });
+  const id = train('2026-12-21', { sets: { smithsquat: [{ w: 35, r: 8, done: true }] } }); at('2026-12-21');
+  assert.equal(life.bonusFor(store.state.sessions[id]).best, 'smithsquat');
+});
+test('deleting an old session does not undo a stage already passed', () => {
+  for (let d = prog.START; d <= '2027-01-15'; d = addDays(d, 1)) {
+    at(d); if (life.gymSlot(d) && d !== '2026-12-23') train(d, { stage: life.stageAt(d) });
+  }
+  at('2027-01-15');
+  assert.equal(life.game().total, 9);
+  store.remove('sessions', life.slotSession('2026-12-21').id); life.refresh();
+  assert.equal(life.stageAt('2027-01-15'), 2);
+  assert.equal(life.game().total, 8);
+});
+test('an unfinished or deleted session does not score', () => {
+  train('2026-12-21', { end: null }); const id = train('2026-12-23'); store.remove('sessions', id); at('2026-12-23');
+  assert.equal(life.game().total, 0);
+});
+test('old review deadlines go, unless they were touched', () => {
+  store.state.admin = {
+    'gym-review-1': { id: 'gym-review-1', text: 'Gym programme review', due: '2026-12-11', done: true, t: 999 },
+    'gym-review-2': { id: 'gym-review-2', text: 'Full', due: '2027-02-05', done: false, t: 1 },
+  };
+  life.seed();
+  const ids = store.list('admin').map(a => a.id);
+  assert.ok(ids.includes('gym-review-1') && !ids.includes('gym-review-2'));
+  assert.ok(ids.includes('gym-review-3') && ids.includes('gym-review-4'));
+  const old = { settings: { t: 0 }, admin: { 'gym-review-2': { id: 'gym-review-2', due: '2027-02-05', t: 1 } } };
+  assert.equal(store.merge(store.state, old).admin['gym-review-2'].del, true);
+});
+test('sessions saved by the old version still count in history but not in the game', () => {
+  train('2026-11-18', { type: 'B', sets: { rdl: [{ w: 60, r: 8, done: true }] } }); at('2026-12-21');
+  assert.equal(life.game().total, 0);
+  assert.equal(prog.sessionAt('B', undefined).exercises.length, 5);
+});
+test('every exercise has an id that can be found', () => {
+  for (const st of [1, 2, 3]) for (const k of prog.STAGES[st].order) for (const e of prog.sessionAt(k, st).exercises) assert.ok(prog.findExercise(e.id), e.id);
+});
+const { FORM } = await import('../js/form.js');
+test('movement guides exist', () => { for (const e of prog.ALL_EXERCISES) assert.ok(FORM[e.id], e.id); });
+test('clocks change and a year on: slots stay on the right days', () => {
+  trainAll('2027-04-04'); at('2027-04-05');
+  assert.deepEqual(life.weekSlots('2027-03-29'), ['2027-03-29', '2027-03-31', '2027-04-02']);
+  at('2027-12-20');
+  assert.equal(life.weekSlots('2027-12-13').length, 3);
+});
+console.log(`\n${passed} passed`);

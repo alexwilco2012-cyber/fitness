@@ -2,38 +2,125 @@
 // Gym and protein tick themselves from the training and food logs and cannot be ticked by hand
 // (`locked`); the rest are ticked by hand.
 
-import { START, SESSIONS } from './programme.js';
+import { SETUP, START, STAGES, SESSIONS, RANKS } from './programme.js';
 import * as store from './store.js';
 import { parse, today, addDays } from './util.js';
 
 export const GOAL_PTS = 20;
 export const LEVEL_PTS = 300;
 export const MAX_GOALS = 3;
-const GYM_DOW = [0, 2, 4]; // Monday, Wednesday, Friday
+export const GYM_PTS = 30;
+export const BONUS_PTS = 5; // every set finished, or a new best weight
+export const QUEST_PTS = 20; // every planned session in a week
+export const SHIELD_EVERY = 6;
+export const MAX_SHIELDS = 2;
 
 export const dow = s => (parse(s).getDay() + 6) % 7; // 0 = Monday
 export const mondayOf = s => addDays(s, -dow(s));
-export const gymSlot = s => s >= START && GYM_DOW.includes(dow(s));
+const weekDays = monday => [0, 1, 2, 3, 4, 5, 6].map(i => addDays(monday, i));
+
+// ---------- the training game ----------
+// Everything here is worked out from the session log, so nothing extra is saved and two devices
+// always agree. Only planned sessions score: each one fills a slot (a training day) in its week.
+
+let idx = { protein: {} };
+let blocks = []; // the stages as they actually run: { from, stage, again }
+let fills = {}; // slot date -> the session that filled it
+let bonus = {}; // session id -> { full, best }
+
+const blockAt = date => blocks.findLast(b => b.from <= date) || blocks[0];
+export const stageAt = date => blockAt(date).stage;
+export const gymSlot = s => s >= START && STAGES[stageAt(s)].days.includes(dow(s));
+export const weekSlots = monday => weekDays(monday).filter(gymSlot);
+export const slotSession = slot => fills[slot] || null;
+
+// Pairs a week's sessions with its slots. A session fills its own day first, then the nearest
+// earlier day still empty, then the next one to come. One session a day counts.
+function fillWeek(monday, days, byDate) {
+  const slots = weekDays(monday).filter(d => d >= START && days.includes(dow(d)));
+  const out = {};
+  const spare = weekDays(monday).filter(d => byDate[d] && !(slots.includes(d) && (out[d] = byDate[d])));
+  for (const d of spare) {
+    const slot = slots.findLast(s => s < d && !out[s]) || slots.find(s => s > d && !out[s]);
+    if (slot) out[slot] = byDate[d];
+  }
+  return out;
+}
 
 // Rebuilt once per render, so scoring many days does not rescan the logs each time.
-let idx = { protein: {}, gym: {} };
 export function refresh() {
-  const protein = {}, gym = {};
+  const protein = {}, byDate = {};
   for (const f of store.list('food')) protein[f.date] = (protein[f.date] || 0) + (f.protein || 0);
-  for (const s of store.list('sessions')) if (s.end) gym[s.date] = s;
-  idx = { protein, gym };
+  const log = store.list('sessions').filter(s => s.end).sort((a, b) => a.start - b.start);
+  for (const s of log) if (s.date >= START && !byDate[s.date]) byDate[s.date] = s;
+  idx = { protein };
+
+  // Run the stages. A finished one with too few sessions is repeated; one still going, or yet to
+  // come, is taken to pass, so later weeks can be shown. A session already done at a later stage
+  // proves the move was made, so deleting an old one cannot undo the weeks after it.
+  const t = today();
+  blocks = []; fills = {};
+  for (let from = START, stage = 1, again = false; ;) {
+    const { weeks, need, days } = STAGES[stage];
+    blocks.push({ from, stage, again });
+    const end = weeks ? addDays(from, weeks * 7) : addDays(mondayOf(t > from ? t : from), 7);
+    let n = 0;
+    for (let m = from; m < end; m = addDays(m, 7)) {
+      const f = fillWeek(m, days, byDate);
+      Object.assign(fills, f);
+      n += Object.keys(f).length;
+    }
+    if (!weeks) break;
+    const movedOn = log.some(s => s.date >= end && s.stage > stage);
+    again = end <= t && n < need && !movedOn;
+    if (!again) stage++;
+    from = end;
+  }
+
+  // A new best needs an earlier weight to beat, so the first time on a lift does not count.
+  bonus = {};
+  const top = {};
+  for (const s of log) {
+    let best = null;
+    for (const [id, sets] of Object.entries(s.sets || {})) {
+      const w = Math.max(0, ...sets.filter(x => x.done).map(x => Number(x.w) || 0));
+      if (top[id] && w > top[id] && !best) best = id;
+      if (w > (top[id] || 0)) top[id] = w;
+    }
+    bonus[s.id] = { full: !!s.full, best };
+  }
 }
 
-// The session that covers a slot: one logged on the slot day or before the next slot,
-// so Wednesday's session done on Thursday still ticks Wednesday.
-function slotSession(slot) {
-  for (let d = slot, i = 0; i < 7; i++) {
-    if (idx.gym[d]) return idx.gym[d];
-    d = addDays(d, 1);
-    if (gymSlot(d)) break;
-  }
-  return null;
+export const bonusFor = s => bonus[s.id] || { full: false, best: null };
+const bonusPts = s => { const b = bonusFor(s); return (b.full ? BONUS_PTS : 0) + (b.best ? BONUS_PTS : 0); };
+export function quest(monday) {
+  const slots = weekSlots(monday), done = slots.filter(s => fills[s]).length;
+  return { done, of: slots.length, won: slots.length > 0 && done === slots.length };
 }
+// Bonuses go on the week, like goals do, so a day's maximum stays what is on its plan.
+export const gameWeekPts = monday => weekSlots(monday).reduce((n, s) => n + (fills[s] ? bonusPts(fills[s]) : 0), quest(monday).won ? QUEST_PTS : 0);
+
+// Streak, shields and rank, replayed from week 1. A slot can be filled until its week is over;
+// after that a missed one costs a shield, or the streak if there is no shield.
+export function game() {
+  const thisWeek = mondayOf(today());
+  let total = 0, streak = 0, best = 0, shields = 0, used = 0;
+  for (let m = START; m <= thisWeek; m = addDays(m, 7)) {
+    for (const s of weekSlots(m)) {
+      if (fills[s]) {
+        total++; streak++;
+        best = Math.max(best, streak);
+        if (total % SHIELD_EVERY === 0) shields = Math.min(MAX_SHIELDS, shields + 1);
+      } else if (m < thisWeek) {
+        if (shields) { shields--; used++; } else streak = 0;
+      }
+    }
+  }
+  const rank = RANKS.findLast(r => r.at <= total) || null;
+  const next = RANKS.find(r => r.at > total) || null;
+  return { total, streak, best, shields, used, rank, next, toShield: SHIELD_EVERY - (total % SHIELD_EVERY) };
+}
+export const isAgain = date => date >= START && blockAt(date).again;
 
 const manual = date => {
   const r = store.state.days[date];
@@ -42,18 +129,25 @@ const manual = date => {
 
 export function tasksFor(date) {
   const d = dow(date), s = store.state.settings, out = [];
-  if (gymSlot(date)) {
+  if (date === SETUP) {
+    // Ticks itself once a session is logged that day; it can also be ticked by hand.
+    const logged = store.list('sessions').some(s => s.end && s.date === SETUP);
+    out.push({ id: 'gymsetup', t: '12:30', name: 'Garage setup', auto: logged, locked: logged, pts: 10,
+      meta: logged ? 'Session logged.' : 'Ten minutes to find your starting weights. Log it as Session A under Train and Monday’s weights fill themselves in.' });
+  }
+  const gym = gymSlot(date);
+  if (gym) {
     const session = slotSession(date);
-    const late = session && session.date !== date ? parse(session.date).toLocaleDateString('en-GB', { weekday: 'long' }) : '';
+    const other = session && session.date !== date ? parse(session.date).toLocaleDateString('en-GB', { weekday: 'long' }) : '';
     out.push({
-      id: 'gym', pts: 30, auto: !!session, locked: true, t: d === 4 ? '12:30' : '18:15',
+      id: 'gym', pts: GYM_PTS, auto: !!session, locked: true, t: d === 4 ? '12:30' : '17:45',
       name: session ? `Home gym: ${SESSIONS[session.type].name}` : 'Home gym session',
-      meta: session ? (late ? `Done on ${late}.` : 'Session logged.') : `${d === 4 ? 'At lunch, after the dog walk' : '30 minutes, after the evening walk'}. Ticks itself when you finish the session.`,
+      meta: session ? (other ? `Done on ${other}.` : 'Session logged.') : `${d === 4 ? 'At lunch, after the dog walk' : 'Straight in, before sitting down'}. Five minutes counts. Ticks itself when you finish.`,
     });
   }
   if (d <= 3) {
     out.push({ id: 'walk_am', t: '05:45', name: 'Walk Roo, then her breakfast', meta: '45 minutes. Get ready from 06:30, leave for work at 07:00.', pts: 10 });
-    out.push({ id: 'walk_pm', t: '17:30', name: 'Evening walk with Roo', meta: 'Straight after getting home.', pts: 10 });
+    out.push({ id: 'walk_pm', t: gym ? '18:15' : '17:30', name: 'Evening walk with Roo', meta: gym ? 'After the gym.' : 'Straight after getting home.', pts: 10 });
   } else if (d === 4) {
     out.push({ id: 'walk_am', t: '06:45', name: 'Walk Roo, then her breakfast', meta: '30 minutes. Working from home today.', pts: 10 });
   } else {
@@ -86,8 +180,7 @@ export function weekRec(monday) {
   return { goals: Array.isArray(live.goals) ? live.goals : [], spend: typeof live.spend === 'number' ? live.spend : null };
 }
 const goalPts = monday => weekRec(monday).goals.filter(g => g && g.d).length * GOAL_PTS;
-const weekDays = monday => [0, 1, 2, 3, 4, 5, 6].map(i => addDays(monday, i));
-export const weekPts = monday => weekDays(monday).reduce((n, d) => n + ptsFor(d), goalPts(monday));
+export const weekPts = monday => weekDays(monday).reduce((n, d) => n + ptsFor(d), goalPts(monday) + gameWeekPts(monday));
 export const weekMax = monday => weekDays(monday).reduce((n, d) => n + maxFor(d), 0);
 export function weekTarget(monday) {
   const set = Number(store.state.settings.target);
@@ -100,28 +193,14 @@ export const budget = () => {
 
 export function lifetime() {
   // Every day from the first thing logged up to today.
-  const known = [...Object.keys(idx.gym), ...Object.keys(idx.protein), ...store.list('days').map(r => r.id)].filter(d => /^\d{4}-\d\d-\d\d$/.test(d)).sort();
+  const known = [...Object.keys(fills), ...Object.keys(idx.protein), ...store.list('days').map(r => r.id)].filter(d => /^\d{4}-\d\d-\d\d$/.test(d)).sort();
   let n = 0;
   if (known.length) for (let d = known[0], t = today(), i = 0; d <= t && i < 3000; i++, d = addDays(d, 1)) n += ptsFor(d);
   for (const w of store.list('weeks')) n += goalPts(w.id);
+  for (let m = START; m <= today(); m = addDays(m, 7)) n += gameWeekPts(m);
   return n;
 }
 
-// Sessions in a row without missing a slot. A slot stays open until the next one
-// (Monday's until Wednesday), so a session done a day late still counts.
-export function gymStreak() {
-  const t = today();
-  let next = addDays(t, 1);
-  for (let i = 0; i < 400 && !gymSlot(next); i++) next = addDays(next, 1);
-  let n = 0;
-  for (let s = t, i = 0; i < 400 && s >= START; i++, s = addDays(s, -1)) {
-    if (!gymSlot(s)) continue;
-    if (slotSession(s)) n++;
-    else if (next <= t) break;
-    next = s;
-  }
-  return n;
-}
 // Mornings in a row with Roo walked. Today only counts once it is ticked.
 export function walkStreak() {
   let n = 0;
@@ -140,7 +219,9 @@ export function seed() {
     { id: 'sa-register', text: 'Register for Self Assessment as self-employed', due: '', done: false },
     { id: 'hmrc-address', text: 'Update address with HMRC and GAC payroll', due: '', done: false },
     { id: 'money-check-nov', text: 'Monthly financial health check for November', due: '2026-12-01', done: false },
-    { id: 'gym-review-1', text: 'Gym programme review', due: '2026-12-11', done: false },
-    { id: 'gym-review-2', text: 'Full gym programme review, decide what comes next', due: '2027-02-05', done: false },
+    { id: 'gym-review-3', text: 'Gym review: sessions done, what stopped the missed ones', due: '2027-01-29', done: false },
+    { id: 'gym-review-4', text: 'Full gym review, decide what comes next', due: '2027-03-12', done: false },
   ]);
+  // The two reviews of the November plan. Left alone if they were ticked or edited.
+  store.retire('admin', ['gym-review-1', 'gym-review-2']);
 }

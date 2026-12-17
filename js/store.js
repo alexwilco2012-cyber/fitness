@@ -58,6 +58,14 @@ export function seed(coll, recs) {
   }
   if (added) write(KEY, state);
 }
+// Takes back starter records that are no longer wanted, unless they were changed by hand.
+export function retire(coll, ids) {
+  let gone = false;
+  for (const id of ids) {
+    if (state[coll][id]?.t === 1) { state[coll][id] = { id, del: true, t: 2 }; gone = true; }
+  }
+  if (gone) write(KEY, state);
+}
 export const list = coll => Object.values(state[coll]).filter(r => !r.del);
 
 export function merge(a, b) {

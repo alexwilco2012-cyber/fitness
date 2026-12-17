@@ -1,4 +1,4 @@
-import { START, WEEKS, ORDER, SESSIONS, PHASES, START_LIFTS, REVIEW_DATES, REVIEW_QUESTIONS, GUIDE, findExercise } from './programme.js';
+import { START, WEEKS, SESSIONS, STAGES, RANKS, ALL_EXERCISES, START_LIFTS, REVIEW_DATES, REVIEW_QUESTIONS, GUIDE, sessionAt, findExercise } from './programme.js';
 import { FORM } from './form.js';
 import * as store from './store.js';
 import * as life from './life.js';
@@ -15,17 +15,16 @@ const round25 = n => Math.round(n / 2.5) * 2.5;
 const CHECK = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 
 const weekOf = date => Math.floor(daysBetween(START, date) / 7) + 1;
-const phaseOf = week => PHASES.find(p => week >= p.from && week <= p.to) || null;
-const targetSets = (ex, week) => (week === 7 ? Math.min(ex.sets, 2) : ex.sets);
 const range = ex => (ex.lo === ex.hi ? `${ex.lo}` : `${ex.lo}–${ex.hi}`) + (ex.side ? ' each side' : '');
 const restText = ex => (ex.rest ? (ex.rest >= 120 ? `${ex.rest / 60} min rest` : `${ex.rest} sec rest`) + (/[ab]$/.test(ex.tag) ? ' after the pair' : '') : `straight to ${ex.next}`);
 
 const finished = () => store.list('sessions').filter(s => s.end).sort((a, b) => a.start - b.start);
 const active = () => store.list('sessions').find(s => !s.end) || null;
+// The next session in order, starting again from A when a new stage begins.
 function nextType() {
-  const done = finished();
-  if (!done.length) return 'A';
-  return ORDER[(ORDER.indexOf(done[done.length - 1].type) + 1) % ORDER.length];
+  const stage = life.stageAt(today()), { order } = STAGES[stage];
+  const last = finished().filter(s => s.date >= START && s.stage === stage).pop();
+  return last ? order[(order.indexOf(last.type) + 1) % order.length] : order[0];
 }
 function lastSetsFor(exId) {
   const done = finished();
@@ -48,9 +47,10 @@ function plan(ex) {
     }
     return { weights: last.sets.map(x => x.w), hint: '', last };
   }
-  const lw = store.state.settings.lastWeights[ex.id];
-  if (lw) return { weights: [round25(lw * 0.725)], hint: `Starting at 70–75% of ${show(lw)} kg.`, last: null };
-  return { weights: [], hint: '', last: null };
+  // Stage 1 lifts start by feel, so an old weight entered for one of them is not used.
+  const lw = START_LIFTS.includes(ex.id) && store.state.settings.lastWeights[ex.id];
+  if (lw) return { weights: [round25(lw * 0.725)], hint: `Starting at 70–75% of ${show(lw)} kg. Drop it if that feels heavy.`, last: null };
+  return { weights: [], hint: ex.inc == null ? '' : 'No weight logged yet. Start light: you should finish with about 5 reps left.', last: null };
 }
 function foodTotals(date) {
   let kcal = 0, protein = 0;
@@ -64,7 +64,7 @@ let foodDate = today();
 let planDate = today();
 let weekSel = life.mondayOf(today());
 let lastToday = today();
-let liftSel = 'squat';
+let liftSel = 'smithsquat';
 let sheet = null;
 let rest = null;
 let audio = null;
@@ -109,14 +109,39 @@ function nutritionCard(date, withButton) {
   </div>`;
 }
 function weekDots() {
-  const t = today();
-  const monday = addDays(t, -((parse(t).getDay() + 6) % 7));
-  const done = finished().filter(s => s.date >= monday && s.date <= addDays(monday, 6));
-  const cells = [0, 1, 2].map(i => {
-    const s = done[i];
-    return `<div class="dot${s ? ' done' : ''}">${s ? s.type : '·'}<small>${s ? fmt(s.date, { weekday: 'short' }) : 'to do'}</small></div>`;
+  const cells = life.weekSlots(life.mondayOf(today())).map(slot => {
+    const s = life.slotSession(slot);
+    return `<div class="dot${s ? ' done' : ''}">${s ? s.type : '·'}<small>${fmt(s ? s.date : slot, { weekday: 'short' })}</small></div>`;
   }).join('');
-  return `<div class="card"><h3>This week</h3><div class="dots">${cells}</div></div>`;
+  return cells ? `<div class="card"><h3>Gym this week</h3><div class="dots">${cells}</div></div>` : '';
+}
+const SHIELD = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 2.6v5.2c0 4.6-2.9 8.2-7 10.2-4.1-2-7-5.6-7-10.2V5.6z"/></svg>';
+const shieldRow = n => `<span class="shields" role="img" aria-label="${n} of ${life.MAX_SHIELDS} shields">${Array.from({ length: life.MAX_SHIELDS }, (_, i) => `<i class="${i < n ? 'on' : ''}">${SHIELD}</i>`).join('')}</span>`;
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const rewardOf = rank => (rank?.reward ? (store.state.settings[rank.reward] || '').trim() : '');
+// Rank, streak, shields and this week's quest. The full version, with every rank, is on Train.
+function gameCard(full) {
+  const g = life.game(), q = life.quest(life.mondayOf(today()));
+  const from = g.rank?.at || 0;
+  const pct = g.next ? ((g.total - from) / (g.next.at - from)) * 100 : 100;
+  const prize = rewardOf(g.next);
+  const nextLine = g.next
+    ? `${plural(g.next.at - g.total, 'session')} to ${g.next.name}${prize ? `. Reward: ${esc(prize)}` : ''}`
+    : `${plural(g.total, 'session')} done. Top rank.`;
+  const questLine = !q.of ? `First quest starts ${fmt(START, { weekday: 'long', day: 'numeric', month: 'long' })}.`
+    : q.won ? `Quest complete: every session this week. +${life.QUEST_PTS}`
+    : `This week’s quest: ${q.done} of ${plural(q.of, 'session')}. Worth +${life.QUEST_PTS}`;
+  const ladder = RANKS.map(r => {
+    const prize = rewardOf(r), got = g.total >= r.at;
+    return `<div class="rk${got ? ' got' : ''}"><span class="num">${r.at}</span><div class="grow"><div class="nm">${r.name}</div>${r.reward ? `<div class="meta">${prize ? `${got ? 'You have earned' : 'Reward'}: ${esc(prize)}` : 'Reward not set. Choose one under More.'}</div>` : ''}</div>${got ? CHECK : ''}</div>`;
+  }).join('');
+  return `<div class="card game"><div class="row between"><h3 style="margin:0">Training rank</h3>${shieldRow(g.shields)}</div>
+    <div class="row between" style="align-items:baseline;margin-top:6px"><span class="big">${g.rank ? g.rank.name : 'Unranked'}</span><span class="muted small">Streak <b class="num">${g.streak}</b>${g.best > g.streak ? ` · best ${g.best}` : ''}</span></div>
+    <div class="bar${g.next ? '' : ' hit'}"><i style="width:${pct}%"></i></div>
+    <p class="small" style="margin-top:8px">${nextLine}</p>
+    <p class="small ${q.won ? 'won' : 'muted'}" style="margin-top:4px">${questLine}</p>
+    ${full ? `<p class="muted small" style="margin-top:4px">${g.shields < life.MAX_SHIELDS ? `${plural(g.toShield, 'session')} to the next shield. ` : 'Both shields ready. '}A missed session uses a shield and your streak survives.</p>
+    <details class="how" style="margin-top:8px"><summary>All ranks</summary><div class="ranks">${ladder}</div></details>` : ''}</div>`;
 }
 const money = n => `£${Math.round(n * 100) % 100 === 0 ? Math.round(n) : n.toFixed(2)}`;
 const dayMonth = s => fmt(s, { day: 'numeric', month: 'short' });
@@ -128,7 +153,7 @@ function scoreCard(date) {
   return `<div class="card"><div class="row between" style="align-items:baseline"><div><span class="big num">${life.ptsFor(date)}</span> <span class="muted">of ${life.maxFor(date)} points</span></div><a class="link small" href="#week">Week</a></div>
     <div class="meter" style="margin-top:8px"><div class="top"><span>${label}</span><span><b>${wp}</b> <span class="muted">/ ${wt} points</span></span></div>
     <div class="bar${wp >= wt ? ' hit' : ''}"><i style="width:${pct}%"></i></div></div>
-    <div class="stats three" style="margin:12px 0 0">${tile('Gym streak', life.gymStreak())}${tile('Walk streak', life.walkStreak())}${tile('Level', Math.floor(life.lifetime() / life.LEVEL_PTS) + 1)}</div></div>`;
+    <div class="stats three" style="margin:12px 0 0">${tile('Gym streak', life.game().streak)}${tile('Walk streak', life.walkStreak())}${tile('Level', Math.floor(life.lifetime() / life.LEVEL_PTS) + 1)}</div></div>`;
 }
 function planCard(date) {
   const future = date > today();
@@ -213,20 +238,19 @@ const views = {
   today() {
     const t = today();
     const week = weekOf(t);
-    const phase = phaseOf(week);
+    const stage = life.stageAt(t), ST = STAGES[stage];
     let status;
     if (week < 1) {
       const n = daysBetween(t, START);
-      status = `Programme starts ${fmt(START, { weekday: 'long', day: 'numeric', month: 'long' })}, in ${n} day${n === 1 ? '' : 's'}`;
-    } else if (week > WEEKS) status = '12 weeks done. Run the full review and decide what comes next.';
-    else status = `Week ${week} of ${WEEKS} · ${phase.name}`;
+      status = `Week 1 starts ${fmt(START, { weekday: 'long', day: 'numeric', month: 'long' })}, in ${plural(n, 'day')}`;
+    } else if (week > WEEKS) status = `12 weeks done · ${ST.name}`;
+    else status = `Week ${week} of ${WEEKS} · ${ST.name}`;
 
     const act = active();
     const doneToday = finished().some(s => s.date === t);
     const type = act ? act.type : nextType();
-    const S = SESSIONS[type];
-    const dow = parse(t).getDay();
-    const trainingDay = week >= 1 && [1, 3, 5].includes(dow);
+    const S = act ? sessionAt(act.type, act.stage) : sessionAt(type, stage);
+    const trainingDay = life.gymSlot(t) && !life.slotSession(t);
     let sessionCard;
     if (doneToday && !act) {
       sessionCard = `<div class="card"><h3>Training</h3><h2>Done for today</h2><p class="muted small" style="margin-top:4px">Next up: ${SESSIONS[nextType()].name}, ${esc(SESSIONS[nextType()].focus.toLowerCase())}.</p></div>`;
@@ -234,12 +258,13 @@ const views = {
       const main = S.exercises.filter(e => !e.finisher && !e.optional).map(e => esc(e.name)).join(', ');
       sessionCard = `<div class="card hl"><h3>${act ? 'In progress' : trainingDay ? 'Today’s session' : 'Next session'}</h3>
         <h2>${S.name}: ${esc(S.focus.toLowerCase())}</h2>
-        <p class="muted small" style="margin:4px 0 14px">${main}${!act && !trainingDay ? `. Usually ${S.day}.` : ''}</p>
+        <p class="muted small" style="margin:4px 0 14px">${main}${act ? '' : `. ${ST.mins}, and five counts.`}</p>
         <button class="btn primary block" data-act="${act ? 'go-train' : 'start'}" data-type="${type}">${act ? 'Carry on' : 'Start session'}</button></div>`;
     }
     const tips = [];
-    if (phase) tips.push(phase.note);
-    if (dow === 0 || dow === 2) tips.push('Set the bar, pins and bench up tonight, so 5:30 is only getting dressed and lifting.');
+    if (life.isAgain(t)) tips.push(`This is another round of “${ST.name}”, because the last one fell short of ${STAGES[stage].need} sessions. Your rank is safe.`);
+    if (week >= 1) tips.push(ST.note);
+    if (life.gymSlot(addDays(t, 1))) tips.push('Gym tomorrow. Put your kit by the door, so you can go straight to the garage.');
     const review = REVIEW_DATES.find(d => Math.abs(daysBetween(t, d)) <= 3);
     if (review) tips.push(`Review is due ${fmt(review, { weekday: 'long', day: 'numeric', month: 'long' })}. The checklist is on the Progress tab.`);
 
@@ -249,6 +274,7 @@ const views = {
       ${scoreCard(d)}
       ${planCard(d)}
       ${isToday ? `${sessionCard}
+      ${gameCard(false)}
       ${nutritionCard(t, true)}
       ${weightCard()}
       ${tips.length ? `<div class="card"><h3>Keep in mind</h3><div class="stack small">${tips.map(x => `<p>${esc(x)}</p>`).join('')}</div></div>` : ''}` : ''}`;
@@ -298,7 +324,7 @@ const views = {
       <div class="card"><h3>Points</h3>
         <div><span class="big num">${wp}</span> <span class="muted">of ${wt} points${wp >= wt ? '' : `, ${wt - wp} to go`}</span></div>
         <div class="bar${wp >= wt ? ' hit' : ''}" style="margin-bottom:14px"><i style="width:${wt ? Math.min(100, (wp / wt) * 100) : 0}%"></i></div>
-        <div class="wkbars">${bars}</div>${rewardLine}</div>
+        <div class="wkbars">${bars}</div>${life.gameWeekPts(m) ? `<p class="muted small" style="margin-top:10px">Includes ${life.gameWeekPts(m)} bonus points from training.</p>` : ''}${rewardLine}</div>
       <div class="card"><h3>Goals for the week</h3>
         ${goals || '<p class="muted small">Up to three. Each one is worth 20 points.</p>'}
         ${w.goals.length < life.MAX_GOALS ? `<form class="row" data-form="goal" style="margin-top:10px"><input type="text" id="goal-text" maxlength="80" placeholder="Add a goal" aria-label="New goal" autocomplete="off"><button class="btn primary">Add</button></form>` : ''}</div>
@@ -317,19 +343,19 @@ const views = {
   train() {
     const act = active();
     if (act) return trainActive(act);
-    const next = nextType();
-    const cards = ORDER.map(k => {
-      const S = SESSIONS[k];
+    const next = nextType(), stage = life.stageAt(today()), ST = STAGES[stage];
+    const cards = ST.order.map(k => {
+      const S = sessionAt(k, stage);
       const lifts = S.exercises.filter(e => !e.optional).map(e => esc(e.name)).join(' · ');
       return `<div class="card${k === next ? ' hl' : ''}">
         <div class="row between"><h2>${S.name}</h2>${k === next ? '<span class="pill">Next in order</span>' : `<span class="pill plain">${S.day}</span>`}</div>
         <p class="small" style="margin-top:2px">${esc(S.focus)} <span class="muted">· ${esc(S.when)}</span></p>
         <p class="muted small" style="margin:6px 0 12px">${lifts}</p>
         <button class="btn ${k === next ? 'primary' : ''} block" data-act="start" data-type="${k}">Start ${S.name}</button>
-        <details class="how" style="margin-top:10px"><summary>Exercise guide</summary><div class="guide-list">${S.exercises.map(e => howBlock(e, `${e.tag} · ${esc(e.name)} <span style="font-weight:400">· ${targetSets(e, 1)} × ${range(e)}</span>`)).join('')}</div></details></div>`;
+        <details class="how" style="margin-top:10px"><summary>Exercise guide</summary><div class="guide-list">${S.exercises.map(e => howBlock(e, `${e.tag} · ${esc(e.name)} <span style="font-weight:400">· ${e.sets} × ${range(e)}</span>`)).join('')}</div></details></div>`;
     }).join('');
     const hist = finished().reverse().slice(0, 30).map(s => {
-      const S = SESSIONS[s.type];
+      const S = sessionAt(s.type, s.stage);
       const first = S.exercises[0];
       const sets = (s.sets[first.id] || []).filter(x => x.done);
       const total = Object.values(s.sets).reduce((n, a) => n + a.filter(x => x.done).length, 0);
@@ -338,7 +364,8 @@ const views = {
         <div class="meta">${sets.length ? `${esc(first.name.split(',')[0])} ${sets.map(x => `${show(x.w)}×${x.r}`).join(', ')} · ` : ''}${total} sets · ${mins} min</div></div>
         <button class="icon-btn" data-act="session-del" data-id="${s.id}" aria-label="Delete session">×</button></div>`;
     }).join('');
-    return `<div class="head"><div><h1>Train</h1><div class="sub">Miss one? Do the next in order. Never double up.</div></div></div>
+    return `<div class="head"><div><h1>Train</h1><div class="sub">${esc(ST.name)} · ${esc(ST.mins)}. Five minutes counts.</div></div></div>
+      ${gameCard(true)}
       ${cards}
       <div class="card"><h3>History</h3>${hist || '<p class="muted small">Finished sessions show here.</p>'}</div>`;
   },
@@ -371,22 +398,22 @@ const views = {
     const body = store.list('body').sort((a, b) => a.date.localeCompare(b.date));
     const weight = body.filter(b => b.weight).map(b => ({ x: b.date, y: b.weight }));
     const waist = body.filter(b => b.waist).map(b => ({ x: b.date, y: b.waist }));
-    const tracked = ORDER.flatMap(k => SESSIONS[k].exercises).filter(e => !e.optional);
+    const tracked = ALL_EXERCISES.filter(e => !e.optional);
     const liftPts = finished().map(s => {
       const sets = (s.sets[liftSel] || []).filter(x => x.done && x.w);
       return sets.length ? { x: s.date, y: Math.max(...sets.map(x => x.w)) } : null;
     }).filter(Boolean);
     const nowWeek = weekOf(today());
-    const done = finished();
     const weeks = Array.from({ length: WEEKS }, (_, i) => {
-      const n = Math.min(3, done.filter(s => weekOf(s.date) === i + 1).length);
-      return `<div class="w${i + 1 === nowWeek ? ' now' : ''}">${[2, 1, 0].map(j => `<div class="c${j < n ? ' done' : ''}"></div>`).join('')}<div class="lbl">${i + 1}</div></div>`;
+      const slots = life.weekSlots(addDays(START, i * 7)).map(d => life.slotSession(d));
+      const n = slots.filter(Boolean).length;
+      return `<div class="w${i + 1 === nowWeek ? ' now' : ''}">${slots.map((_, j) => `<div class="c${slots.length - j <= n ? ' done' : ''}"></div>`).join('')}<div class="lbl">${i + 1}</div></div>`;
     }).join('');
     const reviews = store.state.settings.reviews || {};
     const reviewCards = REVIEW_DATES.map(d => `<div class="card"><h3>Review · ${fmt(d, { weekday: 'long', day: 'numeric', month: 'long' })}</h3>
       ${REVIEW_QUESTIONS.map((q, i) => `<label class="check"><input type="checkbox" data-review="${d}" data-i="${i}" ${reviews[d]?.[i] ? 'checked' : ''}><span>${esc(q)}</span></label>`).join('')}</div>`).join('');
     const latest = body[body.length - 1];
-    return `<div class="head"><div><h1>Progress</h1><div class="sub">Waist down, lifts holding or rising. That is the result.</div></div></div>
+    return `<div class="head"><div><h1>Progress</h1><div class="sub">Sessions done is the score that matters.</div></div></div>
       <div class="card"><h3>Log a measurement</h3>
         <div class="grid2"><label class="field">Weight, kg<input id="b-weight" type="text" inputmode="decimal" placeholder="${latest?.weight ? show(latest.weight) : ''}"></label>
         <label class="field">Waist at navel, cm<input id="b-waist" type="text" inputmode="decimal" placeholder="${latest?.waist ? show(latest.waist) : ''}"></label></div>
@@ -418,6 +445,9 @@ const views = {
         <label class="field">Weekly points target<input type="text" inputmode="numeric" data-set="target" value="${show(s.target)}" placeholder="80% of a perfect week"></label></div>
         <label class="field" style="margin-top:10px">Reward for hitting the target<input type="text" data-text="reward" maxlength="80" value="${esc(s.reward)}" placeholder="e.g. Saturday takeaway"></label>
         <label class="field" style="margin-top:10px">Lights out<input type="time" data-text="lights" value="${esc(s.lights || '21:30')}"></label></div>
+      <div class="card"><h3>Rank rewards</h3>
+        <p class="muted small" style="margin-bottom:10px">Something real to look forward to at three of the ranks.</p>
+        <div class="stack">${RANKS.filter(r => r.reward).map(r => `<label class="field">${r.name}, ${r.at} sessions<input type="text" data-text="${r.reward}" maxlength="80" value="${esc(s[r.reward])}" placeholder="Choose a reward"></label>`).join('')}</div></div>
       <div class="card"><h3>Daily targets</h3>
         <label class="field">Goal body weight, kg<input type="text" inputmode="decimal" data-set="goalWeight" value="${show(s.goalWeight)}"></label>
         <div class="grid2" style="margin-top:10px"><label class="field">Protein from, g<input type="text" inputmode="numeric" data-set="proteinMin" value="${show(s.proteinMin)}"></label>
@@ -425,8 +455,8 @@ const views = {
         <p class="muted small" style="margin-top:6px">1.6–2.0 g per kg of goal weight is ${s.goalWeight ? `${Math.round(s.goalWeight * 1.6)}–${Math.round(s.goalWeight * 2)} g` : 'worked out once a goal weight is set'}. <button class="btn sm ghost" data-act="protein-auto">Use that</button></p>
         <label class="field" style="margin-top:10px">Calories, kcal<input type="text" inputmode="numeric" data-set="kcal" value="${show(s.kcal)}" placeholder="Not set"></label></div>
       <div class="card"><h3>Starting weights</h3>
-        <p class="muted small" style="margin-bottom:8px">Enter your last working weight from Hevy. Week 1 starts at 70–75% of it, and the app fills that in when you start a session.</p>
-        <table class="plain"><tr><th>Lift</th><th class="r">Last, kg</th><th class="r">Wk 1</th></tr>${rows}</table></div>
+        <p class="muted small" style="margin-bottom:8px">Only for lifts that first appear after stage 1. Enter your last working weight from Hevy and the app starts you at 70–75% of it. Everything in stage 1 starts by feel.</p>
+        <table class="plain"><tr><th>Lift</th><th class="r">Last, kg</th><th class="r">Start</th></tr>${rows}</table></div>
       <div class="card"><h3>Sync to your private GitHub repo</h3>
         <p class="muted small" style="margin-bottom:10px">Without this, everything stays on this device only. With it, your log is saved as data.json in a private repo and shared between your phone and computer.</p>
         <div class="stack"><label class="field">Repo<input type="text" id="sync-repo" value="${esc(cfg.repo || 'alexwilco2012-cyber/fitness-data')}" placeholder="username/fitness-data" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
@@ -436,13 +466,13 @@ const views = {
         <details class="small muted"><summary>How to make the token</summary><p style="margin-top:6px">On github.com: Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token. Under Repository access choose “Only select repositories” and pick the data repo. Under Permissions set Contents to “Read and write”. Copy the token and paste it here. It is stored on this device only.</p></details></div></div>
       <div class="card"><h3>Backup</h3><div class="row"><button class="btn grow" data-act="export">Export</button><label class="btn grow">Import<input type="file" id="import-file" accept="application/json,.json" hidden></label></div></div>
       <div class="card"><h3>Programme notes</h3>${GUIDE.map(g => `<details class="guide"><summary>${esc(g.title)}</summary><ul>${g.items.map(i => `<li>${esc(i)}</li>`).join('')}</ul></details>`).join('')}
-        <details class="guide"><summary>The 12 weeks</summary><ul>${PHASES.map(p => `<li>Week${p.from === p.to ? ` ${p.from}` : `s ${p.from}–${p.to}`}, ${fmt(addDays(START, (p.from - 1) * 7), { day: 'numeric', month: 'short' })} to ${fmt(addDays(START, p.to * 7 - 3), { day: 'numeric', month: 'short' })}: ${esc(p.name)}. ${esc(p.note)}</li>`).join('')}</ul></details></div>`;
+        <details class="guide"><summary>The stages</summary><ul>${Object.values(STAGES).map(x => `<li>${esc(x.name)}: ${x.weeks ? `${x.weeks} weeks, ` : ''}${x.days.length} days a week, ${esc(x.mins)}. ${esc(x.note)}</li>`).join('')}</ul></details></div>`;
   },
 };
 
 function trainActive(s) {
-  const S = SESSIONS[s.type];
-  const phase = phaseOf(s.week);
+  const S = sessionAt(s.type, s.stage);
+  const ST = STAGES[s.stage];
   const cards = S.exercises.map((ex, exIdx) => {
     const sets = s.sets[ex.id] || [];
     const p = plan(ex);
@@ -461,9 +491,10 @@ function trainActive(s) {
         <input type="text" inputmode="numeric" value="${show(x.r)}" placeholder="${ex.lo === ex.hi ? ex.lo : `${ex.lo}–${ex.hi}`}" data-setin="${ex.id}:${i}:r" aria-label="${esc(ex.name)} set ${i + 1} reps">
         <button class="tick" data-act="tick" data-ex="${ex.id}" data-i="${i}" aria-label="Set ${i + 1} done" aria-pressed="${x.done}">${CHECK}</button></div>`).join('')}</div></div>`;
   }).join('');
-  return `<div class="head"><div><h1>${S.name}</h1><div class="sub">Week ${s.week}${phase ? ` · ${phase.name}` : ''} · ${esc(S.focus)}</div></div></div>
-    ${phase ? `<div class="card small">${esc(phase.note)}</div>` : ''}
+  return `<div class="head"><div><h1>${S.name}</h1><div class="sub">${s.date < START && s.stage ? 'Setup' : `Week ${s.week}`}${ST ? ` · ${ST.name}` : ''} · ${esc(S.focus)}</div></div></div>
+    ${ST ? `<div class="card small">${esc(ST.note)}</div>` : ''}
     ${cards}
+    <p class="muted small" style="text-align:center;margin-bottom:10px">Bad day? Two easy sets of the first lift and you can finish. It scores the same.</p>
     <button class="btn primary block" data-act="finish">Finish session</button>
     <button class="btn ghost danger block" data-act="discard" style="margin-top:8px;border-color:transparent">Discard</button>`;
 }
@@ -485,6 +516,15 @@ function renderSheet() {
   if (!sheet) { el.hidden = true; el.innerHTML = ''; return; }
   el.hidden = false;
   let body;
+  if (sheet.win) {
+    const w = sheet.win;
+    el.innerHTML = `<div class="panel stack win" role="dialog" aria-label="Session finished">
+      ${w.rank ? `<div class="rankup"><small>New rank</small><b>${w.rank.name}</b>${w.prize ? `<span>You have earned: ${esc(w.prize)}</span>` : ''}</div>` : `<h2>${w.title}</h2>`}
+      <div>${w.lines.map(([label, pts]) => `<div class="tl"><div class="grow"><div class="nm">${esc(label)}</div></div>${pts ? `<span class="pill">+${pts}</span>` : ''}</div>`).join('')}</div>
+      <p class="muted small">${esc(w.foot)}</p>
+      <button class="btn primary block" data-act="sheet-close">Done</button></div>`;
+    return;
+  }
   if (sheet.nc) {
     el.innerHTML = `<div class="panel stack" role="dialog" aria-label="Nutracheck totals">
       <div class="row between"><h2>Nutracheck totals</h2><button class="icon-btn" data-act="sheet-close" aria-label="Close">×</button></div>
@@ -597,6 +637,21 @@ function editWeek(fn) {
   render();
 }
 
+// What the finish screen says about a session that has just been saved.
+function winFor(s, before, questWon) {
+  if (s.date < START) return { title: s.stage ? 'Setup done' : 'Session saved', lines: s.stage ? [['Starting weights saved']] : [], foot: `Week 1 starts ${fmt(START, { weekday: 'long', day: 'numeric', month: 'long' })}.` };
+  const g = life.game(), b = life.bonusFor(s);
+  if (g.total === before.total) return { title: 'Session saved', lines: [], foot: 'This week’s planned sessions were already covered, so your total stays the same. Rest counts too.' };
+  const lines = [['You turned up', life.GYM_PTS]];
+  if (b.full) lines.push(['Every set finished', life.BONUS_PTS]);
+  if (b.best) lines.push([`New best: ${(findExercise(b.best)?.name || 'a lift').split(',')[0]}`, life.BONUS_PTS]);
+  if (questWon) lines.push(['Quest complete: every session this week', life.QUEST_PTS]);
+  if (g.shields > before.shields) lines.push(['Shield earned']);
+  const rank = g.rank && g.rank.name !== before.rank?.name ? g.rank : null;
+  const next = g.next ? ` ${plural(g.next.at - g.total, 'session')} to ${g.next.name}.` : '';
+  return { title: 'Session done', lines, rank, prize: rewardOf(rank), foot: `Streak: ${g.streak}.${next}` };
+}
+
 const actions = {
   'day-tick'(el) {
     if (planDate > today()) return;
@@ -645,17 +700,18 @@ const actions = {
     if (active()) { location.hash = '#train'; return; }
     const type = el.dataset.type;
     const week = Math.min(WEEKS, Math.max(1, weekOf(today())));
+    const stage = life.stageAt(today());
     const sets = {};
-    for (const ex of SESSIONS[type].exercises) {
+    for (const ex of sessionAt(type, stage).exercises) {
       const p = plan(ex);
-      sets[ex.id] = Array.from({ length: targetSets(ex, week) }, (_, i) => ({ w: p.weights[i] ?? p.weights[p.weights.length - 1] ?? '', r: '', done: false }));
+      sets[ex.id] = Array.from({ length: ex.sets }, (_, i) => ({ w: p.weights[i] ?? p.weights[p.weights.length - 1] ?? '', r: '', done: false }));
     }
-    store.put('sessions', { id: store.uid(), date: today(), type, week, start: Date.now(), end: null, sets });
+    store.put('sessions', { id: store.uid(), date: today(), type, week, stage, start: Date.now(), end: null, sets });
     if (route() === 'train') { render(); window.scrollTo(0, 0); } else location.hash = '#train';
   },
   tick(el) {
     const s = active(); if (!s) return;
-    const ex = SESSIONS[s.type].exercises.find(e => e.id === el.dataset.ex);
+    const ex = sessionAt(s.type, s.stage).exercises.find(e => e.id === el.dataset.ex);
     const set = s.sets[ex.id][+el.dataset.i];
     if (!set.done && !set.r) {
       const input = el.parentElement.querySelector('[data-setin$=":r"]');
@@ -675,12 +731,17 @@ const actions = {
     const s = active(); if (!s) return;
     const total = Object.values(s.sets).reduce((n, a) => n + a.filter(x => x.done).length, 0);
     if (!total) { if (confirm('No sets ticked. Discard this session?')) actions.discard(null, true); return; }
+    const before = life.game(), week = life.mondayOf(s.date), questBefore = life.quest(week).won;
+    s.full = sessionAt(s.type, s.stage).exercises.every(e => e.optional || (s.sets[e.id]?.length && s.sets[e.id].every(x => x.done)));
     for (const id of Object.keys(s.sets)) s.sets[id] = s.sets[id].filter(x => x.done);
     s.end = Date.now();
     store.put('sessions', s);
+    life.refresh();
+    sheet = { win: winFor(s, before, !questBefore && life.quest(week).won) };
     planDate = today();
     rest = null; drawRest();
     location.hash = '#today';
+    renderSheet();
   },
   discard(_, sure) {
     const s = active(); if (!s) return;
@@ -688,7 +749,7 @@ const actions = {
     store.remove('sessions', s.id);
     rest = null; drawRest(); render();
   },
-  'session-del'(el) { if (confirm('Delete this session from your history?')) { store.remove('sessions', el.dataset.id); render(); } },
+  'session-del'(el) { if (confirm('Delete this session from your history? Its points and its place in your streak go too.')) { store.remove('sessions', el.dataset.id); render(); } },
   'rest-add'() { if (rest) { rest.end += 15000; drawRest(); } },
   'rest-skip'() { rest = null; drawRest(); },
 
