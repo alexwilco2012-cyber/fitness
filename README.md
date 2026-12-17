@@ -1,6 +1,6 @@
-# Life HQ
+# Alex HQ
 
-One phone-first app for the day: the daily plan with points and streaks, weekly goals, a weekly spending number and deadlines, plus the tracker for the 12-week home gym restart (starts Monday 21 December 2026) with a training rank, and a calorie and protein counter. It started as the Fitness app, which is why the folder and web address still say fitness. It is a plain website with no build step, and it installs to the iPhone home screen from Safari.
+One phone-first app for the day: the daily plan with points and streaks, weekly goals, a weekly spending number and deadlines, plus the tracker for the 12-week home gym restart (starts Monday 21 December 2026) with a training rank, and a calorie and protein counter. It was called Life HQ until 17 December 2026, when that name went to the app shared with Anna. It started as the Fitness app, which is why the folder and web address still say fitness. It is a plain website with no build step, and it installs to the iPhone home screen from Safari.
 
 ## What it does
 
