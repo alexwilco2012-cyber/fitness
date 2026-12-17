@@ -175,7 +175,9 @@ export function tasksFor(date) {
 }
 
 export const isDone = (date, task) => (task.locked ? !!task.auto : !!manual(date)[task.id]);
-export const ptsFor = date => tasksFor(date).reduce((n, k) => n + (isDone(date, k) ? k.pts : 0), 0);
+// Points and streaks begin on START. Ticks before it are kept but score nothing.
+export const started = date => date >= START;
+export const ptsFor = date => (started(date) ? tasksFor(date) : []).reduce((n, k) => n + (isDone(date, k) ? k.pts : 0), 0);
 export const maxFor = date => tasksFor(date).reduce((n, k) => n + k.pts, 0);
 
 export function weekRec(monday) {
@@ -183,7 +185,7 @@ export function weekRec(monday) {
   const live = w && !w.del ? w : {};
   return { goals: Array.isArray(live.goals) ? live.goals : [], spend: typeof live.spend === 'number' ? live.spend : null };
 }
-const goalPts = monday => weekRec(monday).goals.filter(g => g && g.d).length * GOAL_PTS;
+const goalPts = monday => (started(monday) ? weekRec(monday).goals.filter(g => g && g.d).length * GOAL_PTS : 0);
 export const weekPts = monday => weekDays(monday).reduce((n, d) => n + ptsFor(d), goalPts(monday) + gameWeekPts(monday));
 export const weekMax = monday => weekDays(monday).reduce((n, d) => n + maxFor(d), 0);
 export function weekTarget(monday) {
@@ -196,10 +198,8 @@ export const budget = () => {
 };
 
 export function lifetime() {
-  // Every day from the first thing logged up to today.
-  const known = [...Object.keys(fills), ...Object.keys(idx.protein), ...store.list('days').map(r => r.id)].filter(d => /^\d{4}-\d\d-\d\d$/.test(d)).sort();
   let n = 0;
-  if (known.length) for (let d = known[0], t = today(), i = 0; d <= t && i < 3000; i++, d = addDays(d, 1)) n += ptsFor(d);
+  for (let d = START, t = today(); d <= t; d = addDays(d, 1)) n += ptsFor(d);
   for (const w of store.list('weeks')) n += goalPts(w.id);
   for (let m = START; m <= today(); m = addDays(m, 7)) n += gameWeekPts(m);
   return n;
@@ -208,7 +208,7 @@ export function lifetime() {
 // Mornings in a row with Roo walked. Today only counts once it is ticked.
 export function walkStreak() {
   let n = 0;
-  for (let s = today(), i = 0; i < 400; i++, s = addDays(s, -1)) {
+  for (let s = today(), i = 0; i < 400 && started(s); i++, s = addDays(s, -1)) {
     const m = manual(s);
     if (m.walk_am || m.out_am) n++;
     else if (i > 0) break;

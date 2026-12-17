@@ -145,7 +145,9 @@ function gameCard(full) {
 }
 const money = n => `£${Math.round(n * 100) % 100 === 0 ? Math.round(n) : n.toFixed(2)}`;
 const dayMonth = s => fmt(s, { day: 'numeric', month: 'short' });
+const startText = () => `Points ${life.started(today()) ? 'started' : 'start'} on ${fmt(START, { weekday: 'long', day: 'numeric', month: 'long' })}`;
 function scoreCard(date) {
+  if (!life.started(date)) return `<div class="card"><h2>${startText()}</h2><p class="muted small" style="margin-top:4px">${life.started(today()) ? 'Days before it score nothing.' : 'You can tick things off before then, but nothing scores until that day.'}</p></div>`;
   const m = life.mondayOf(date), wp = life.weekPts(m), wt = life.weekTarget(m);
   const pct = wt ? Math.min(100, (wp / wt) * 100) : 0;
   const tile = (label, value) => `<div class="stat"><span>${label}</span><b class="num">${value}</b></div>`;
@@ -161,7 +163,7 @@ function planCard(date) {
     const done = life.isDone(date, k);
     return `<div class="tl${done ? ' done' : ''}"><span class="tm num">${esc(k.t)}</span>
       <div class="grow"><div class="nm">${esc(k.name)}</div><div class="meta">${esc(k.meta)}</div></div>
-      <span class="pill${done ? '' : ' plain'}">+${k.pts}</span>
+      ${life.started(date) ? `<span class="pill${done ? '' : ' plain'}">+${k.pts}</span>` : ''}
       <button class="tick" data-act="day-tick" data-id="${k.id}" aria-label="${esc(k.name)} done" aria-pressed="${done}" ${future || k.locked ? 'disabled' : ''}>${CHECK}</button></div>`;
   }).join('');
   return `<div class="card"><h3>${date === today() ? 'Today’s plan' : 'Plan'}</h3>${rows}
@@ -297,7 +299,7 @@ const views = {
 
     const w = life.weekRec(m);
     const goals = w.goals.map((g, i) => `<div class="tl${g.d ? ' done' : ''}"><div class="grow"><div class="nm">${esc(g.t)}</div></div>
-      <span class="pill${g.d ? '' : ' plain'}">+${life.GOAL_PTS}</span>
+      ${life.started(m) ? `<span class="pill${g.d ? '' : ' plain'}">+${life.GOAL_PTS}</span>` : ''}
       <button class="tick" data-act="goal-tick" data-i="${i}" aria-label="${esc(g.t)} done" aria-pressed="${!!g.d}">${CHECK}</button>
       <button class="icon-btn" data-act="goal-del" data-i="${i}" aria-label="Remove goal">×</button></div>`).join('');
 
@@ -321,10 +323,10 @@ const views = {
 
     return `<div class="head"><div><h1>Week</h1><div class="sub">${dayMonth(m)} to ${dayMonth(dates[6])}</div></div>
         <div class="datenav">${isCurrent ? '' : '<button class="wide" data-act="week-now">This week</button>'}<button data-act="week-nav" data-d="-7" aria-label="Previous week">‹</button><button data-act="week-nav" data-d="7" aria-label="Next week">›</button></div></div>
-      <div class="card"><h3>Points</h3>
+      ${!life.started(m) ? `<div class="card"><h3>Points</h3><h2>${startText()}</h2></div>` : `<div class="card"><h3>Points</h3>
         <div><span class="big num">${wp}</span> <span class="muted">of ${wt} points${wp >= wt ? '' : `, ${wt - wp} to go`}</span></div>
         <div class="bar${wp >= wt ? ' hit' : ''}" style="margin-bottom:14px"><i style="width:${wt ? Math.min(100, (wp / wt) * 100) : 0}%"></i></div>
-        <div class="wkbars">${bars}</div>${life.gameWeekPts(m) ? `<p class="muted small" style="margin-top:10px">Includes ${life.gameWeekPts(m)} bonus points from training.</p>` : ''}${rewardLine}</div>
+        <div class="wkbars">${bars}</div>${life.gameWeekPts(m) ? `<p class="muted small" style="margin-top:10px">Includes ${life.gameWeekPts(m)} bonus points from training.</p>` : ''}${rewardLine}</div>`}
       <div class="card"><h3>Goals for the week</h3>
         ${goals || '<p class="muted small">Up to three. Each one is worth 20 points.</p>'}
         ${w.goals.length < life.MAX_GOALS ? `<form class="row" data-form="goal" style="margin-top:10px"><input type="text" id="goal-text" maxlength="80" placeholder="Add a goal" aria-label="New goal" autocomplete="off"><button class="btn primary">Add</button></form>` : ''}</div>

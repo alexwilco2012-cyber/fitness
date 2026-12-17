@@ -42,11 +42,27 @@ test('before week 1 nothing is planned and nothing is owed', () => {
   assert.equal(life.quest('2026-12-14').of, 0);
   assert.equal(life.tasksFor('2026-12-17').some(t => t.id === 'gym'), false);
 });
+test('points, goals, levels and the walk streak all begin on START', () => {
+  const day = (id, done) => { store.state.days[id] = { id, date: id, done, t: 1 }; };
+  for (const d of ['2026-11-16', '2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20']) day(d, { walk_am: true, out_am: true, lights: true, checkin: true, gymsetup: true });
+  store.state.weeks['2026-12-14'] = { id: '2026-12-14', goals: [{ t: 'Early', d: true }], t: 1 };
+  at('2026-12-20');
+  assert.deepEqual([life.ptsFor('2026-12-20'), life.weekPts('2026-12-14'), life.lifetime(), life.walkStreak()], [0, 0, 0, 0]);
+  assert.equal(life.isDone('2026-12-20', { id: 'out_am' }), true); // the tick itself is kept
+  at('2026-12-21');
+  assert.deepEqual([life.lifetime(), life.walkStreak()], [0, 0]);
+  day('2026-12-21', { walk_am: true });
+  store.state.weeks['2026-12-21'] = { id: '2026-12-21', goals: [{ t: 'On time', d: true }], t: 1 };
+  at('2026-12-21');
+  assert.deepEqual([life.ptsFor('2026-12-21'), life.weekPts('2026-12-21'), life.lifetime(), life.walkStreak()], [10, 30, 30, 1]);
+  day('2026-12-22', { walk_am: true }); at('2026-12-22');
+  assert.deepEqual([life.lifetime(), life.walkStreak()], [40, 2]);
+});
 test('setup day is on the plan, and a session logged then does not score', () => {
   train('2026-12-18'); at('2026-12-18');
-  assert.equal(life.ptsFor('2026-12-18'), 10);
-  reset(); at('2026-12-18');
+  assert.equal(life.tasksFor('2026-12-18').find(t => t.id === 'gymsetup').auto, true);
   assert.equal(life.ptsFor('2026-12-18'), 0);
+  reset(); at('2026-12-18');
   assert.equal(life.tasksFor('2026-12-18').find(t => t.id === 'gymsetup').locked, false);
   train('2026-12-18');
   at('2026-12-21');

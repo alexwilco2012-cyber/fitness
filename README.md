@@ -5,6 +5,7 @@ One phone-first app for the day: the daily plan with points and streaks, weekly 
 ## What it does
 
 - **Today**: the day's plan to tick off for points, the score and streaks, the session that is due, and protein and calories so far. The gym and protein items tick themselves from the training and food logs.
+- **Start date**: points, levels and streaks begin on Monday 21 December 2026 (`START` in `js/programme.js`). Ticks before it are kept but score nothing.
 - **Week**: points per day against the weekly target and reward, up to three goals, everyday spending against the weekly budget, and deadlines.
 - **Train**: your rank, streak and shields, then the sessions for the current stage with sets, reps, rests and setup notes. It fills in the weights from last time, tells you when to add weight, and runs the rest timer.
 - **Stages**: the plan starts at two short sessions a week and grows. The app moves you up when enough sessions are done, and repeats the stage when they are not. Nothing about the game is stored: it is worked out from the session log.
