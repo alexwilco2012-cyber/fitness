@@ -242,7 +242,7 @@ input[type=time] {
 .tl .tm { flex: none; width: 46px; font-weight: 700; font-size: 15px; }
 .tl .nm { font-weight: 600; overflow-wrap: anywhere; }
 .tl .meta { color: var(--muted); font-size: 13px; }
-.tl .meta.late { color: var(--bad); font-weight: 600; }
+.tl .meta.late, p.late { color: var(--bad); font-weight: 600; }
 .tl .pill { flex: none; }
 .tl .tick { flex: none; width: 46px; height: 46px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); display: grid; place-items: center; padding: 0; }
 .tl .tick svg { width: 22px; height: 22px; stroke: var(--muted); fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }

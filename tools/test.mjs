@@ -213,4 +213,60 @@ test('clocks change and a year on: slots stay on the right days', () => {
   at('2027-12-20');
   assert.equal(life.weekSlots('2027-12-13').length, 3);
 });
+test('time off is kept apart from deadlines, and carries what an old copy needs to show it as one', () => {
+  store.put('admin', { id: 'd1', text: 'Car tax', due: '2027-02-01', done: false });
+  store.put('admin', life.holidayRec('h1', '', '2027-04-07', '2027-04-09'));
+  store.put('admin', life.holidayRec('h2', 'Lieu day', '2027-01-14'));
+  assert.deepEqual(life.deadlines().map(a => a.id), ['d1']);
+  assert.deepEqual(life.holidays().map(a => a.id), ['h2', 'h1']);
+  const h1 = store.state.admin.h1;
+  assert.deepEqual([h1.text, h1.due, h1.end, h1.done], ['Holiday', '2027-04-07', '2027-04-09', false]);
+  assert.equal(life.holidayEnd(store.state.admin.h2), '2027-01-14');
+  // A deleted one is gone from both lists.
+  store.remove('admin', 'h2');
+  assert.deepEqual(life.holidays().map(a => a.id), ['h1']);
+  // Overlaps are found, a block does not clash with itself, and touching days are fine.
+  assert.deepEqual(life.holidayClash(life.holidayRec('n', '', '2027-04-09', '2027-04-12')).map(h => h.id), ['h1']);
+  assert.deepEqual(life.holidayClash(store.state.admin.h1), []);
+  assert.deepEqual(life.holidayClash(life.holidayRec('n', '', '2027-04-10')), []);
+});
+test('time off dates: bad ones are refused, weekends are not counted', () => {
+  assert.equal(life.holidayRec('x', '', ''), null);
+  assert.equal(life.holidayRec('x', '', '2027-04-09', '2027-04-07'), null);
+  assert.equal(life.holidayRec('x', '', '2027-02-30'), null);
+  assert.equal(life.holidayRec('x', '', '2027-01-01', '2028-06-01'), null);
+  assert.equal(life.workDays(life.holidayRec('x', '', '2026-12-22', '2026-12-28')), 5); // Tue to Mon
+  assert.equal(life.workDays(life.holidayRec('x', '', '2027-09-10', '2027-09-13')), 2); // Fri to Mon
+  assert.equal(life.workDays(life.holidayRec('x', '', '2027-03-06')), 0); // a Saturday
+  // A record with a broken end still works, as one day.
+  assert.equal(life.holidayEnd({ due: '2027-03-05', end: 'soon' }), '2027-03-05');
+  assert.equal(life.holidayEnd({ due: '2027-03-05', end: '2027-03-01' }), '2027-03-05');
+});
+test('time off wording, and what counts as on now or to come', () => {
+  const h = (from, to) => life.holidayRec('x', '', from, to);
+  assert.equal(life.holidayDates(h('2027-04-07', '2027-04-09'), '2027-01-01'), 'Wed 7 to Fri 9 April');
+  assert.equal(life.holidayDates(h('2027-05-31', '2027-06-04'), '2027-01-01'), 'Mon 31 May to Fri 4 June');
+  assert.equal(life.holidayDates(h('2027-01-14'), '2027-01-01'), 'Thu 14 January');
+  assert.equal(life.holidayDates(h('2027-04-07', '2027-04-09'), '2026-12-19'), 'Wed 7 to Fri 9 April 2027');
+  assert.equal(life.holidayDates(h('2026-12-31', '2027-01-04'), '2026-12-19'), 'Thu 31 December 2026 to Mon 4 January 2027');
+  const x = h('2026-12-22', '2026-12-28');
+  assert.deepEqual(['2026-12-19', '2026-12-21', '2026-12-22', '2026-12-27', '2026-12-28', '2026-12-29'].map(d => life.holidayWhen(x, d)),
+    ['in 3 days', 'starts tomorrow', 'on now, 6 more days', 'on now, 1 more day', 'last day today', 'over']);
+  assert.equal(life.holidayWhen(h('2027-01-14'), '2027-01-14'), 'today');
+  store.put('admin', { ...x, id: 'a' });
+  store.put('admin', life.holidayRec('b', '', '2026-12-01', '2026-12-02'));
+  assert.deepEqual(life.holidaysFrom('2026-12-19').map(a => a.id), ['a']);
+  assert.equal(life.holidayOn('2026-12-25')?.id, 'a');
+  assert.equal(life.holidayOn('2026-12-29'), null);
+});
+test('time off does not change points, streaks or the gym game', () => {
+  store.state.days['2027-04-06'] = { id: '2027-04-06', date: '2027-04-06', done: { walk_am: true }, t: 1 };
+  store.state.days['2027-04-07'] = { id: '2027-04-07', date: '2027-04-07', done: { walk_am: true }, t: 1 };
+  trainAll('2027-04-07');
+  const score = () => [life.maxFor('2027-04-07'), life.ptsFor('2027-04-07'), life.weekPts('2027-04-05'), life.lifetime(), life.walkStreak(), JSON.stringify(life.game())];
+  const before = score();
+  store.put('admin', life.holidayRec('h', '', '2027-04-07', '2027-04-09'));
+  at('2027-04-07');
+  assert.deepEqual(score(), before);
+});
 console.log(`\n${passed} passed`);

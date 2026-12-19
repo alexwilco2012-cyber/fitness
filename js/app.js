@@ -65,6 +65,8 @@ let foodDate = today();
 let planDate = today();
 let weekSel = life.mondayOf(today());
 let lastToday = today();
+let offAll = false; // the whole time-off list, or only the next few
+const OFF_SHOWN = 3;
 let liftSel = 'smithsquat';
 let sheet = null;
 let rest = null;
@@ -276,9 +278,12 @@ const views = {
     if (life.gymSlot(addDays(t, 1))) tips.push('Gym tomorrow. Put your kit by the door, so you can go straight to the garage.');
     const review = REVIEW_DATES.find(d => Math.abs(daysBetween(t, d)) <= 3);
     if (review) tips.push(`Review is due ${fmt(review, { weekday: 'long', day: 'numeric', month: 'long' })}. The checklist is on the Progress tab.`);
+    // Time off that starts within a week gets a mention. A day that is off says so under its date.
+    const soon = life.holidaysFrom(t).find(h => h.due > t && daysBetween(t, h.due) <= 7);
+    if (soon) tips.push(`${life.holidayName(soon)} ${life.holidayWhen(soon, t)}: ${life.holidayDates(soon, t)}.`);
 
-    const d = planDate, isToday = d === t;
-    return `<div class="head"><div><h1>${fmt(d, { weekday: 'long' })}</h1><div class="sub">${fmt(d, { day: 'numeric', month: 'long' })}${isToday ? ` · ${status}` : ''}</div></div>
+    const d = planDate, isToday = d === t, offDay = life.holidayOn(d);
+    return `<div class="head"><div><h1>${fmt(d, { weekday: 'long' })}</h1><div class="sub">${fmt(d, { day: 'numeric', month: 'long' })}${offDay ? ` · ${esc(life.holidayName(offDay))}` : ''}${isToday ? ` · ${status}` : ''}</div></div>
         <div class="datenav">${isToday ? '' : '<button class="wide" data-act="plan-today">Today</button>'}<button data-act="plan-day" data-d="-1" aria-label="Previous day">‹</button><button data-act="plan-day" data-d="1" aria-label="Next day">›</button></div></div>
       ${scoreCard(d)}
       ${planCard(d)}
@@ -315,7 +320,16 @@ const views = {
       ? `<span class="big num">${money(budget)}</span> <span class="muted">to spend this week. Nothing entered yet.</span>`
       : `<span class="big num">${money(Math.abs(left))}</span> <span class="muted">${left >= 0 ? 'left' : 'over'} · ${money(w.spend)} spent of ${money(budget)}</span>`;
 
-    const admin = store.list('admin').sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0) || (a.due || '0').localeCompare(b.due || '0') || a.text.localeCompare(b.text));
+    // Time off still going or to come. The first few show; the rest wait behind a button.
+    const off = life.holidaysFrom(t), offShown = offAll ? off : off.slice(0, OFF_SHOWN);
+    const offHead = !off.length ? '' : off[0].due <= t ? 'Off work now' : daysBetween(t, off[0].due) === 1 ? 'Off from tomorrow' : `${daysBetween(t, off[0].due)} days to your next time off`;
+    const offRows = offShown.map(h => {
+      const days = life.workDays(h);
+      return `<div class="tl"><div class="grow"><div class="nm">${esc(life.holidayDates(h, t))}</div><div class="meta">${esc(life.holidayName(h))}${days ? ` · ${plural(days, 'working day')}` : ''} · ${life.holidayWhen(h, t)}</div></div>
+        <button class="icon-btn" data-act="off-del" data-id="${esc(h.id)}" aria-label="Remove time off: ${esc(life.holidayDates(h, t))}">×</button></div>`;
+    }).join('');
+
+    const admin = life.deadlines().sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0) || (a.due || '0').localeCompare(b.due || '0') || a.text.localeCompare(b.text));
     const deadlines = admin.map(a => {
       let when = 'No date. Do it when you can.', late = false;
       if (/^\d{4}-\d\d-\d\d$/.test(a.due)) {
@@ -342,8 +356,15 @@ const views = {
         <div class="bar${left < 0 ? ' over' : ''}"><i style="width:${budget ? Math.min(100, ((w.spend || 0) / budget) * 100) : 0}%"></i></div>
         <form class="row" data-form="spend" style="margin-top:12px"><input type="text" id="spend" inputmode="decimal" value="${w.spend == null ? '' : show(w.spend)}" placeholder="Spent so far, £" aria-label="Spent so far this week, in pounds"><button class="btn primary">Save</button></form>
         <p class="muted small" style="margin-top:8px">Eating out, fuel, clothes, gifts, days out. Not bills, groceries or savings. Check Monzo once a week and type the total.</p></div>
+      <div class="card"><h3>Time off</h3>
+        ${off.length ? `<h2 style="margin-bottom:10px">${offHead}</h2>${offRows}` : '<p class="muted small">Nothing booked. Add holidays, lieu days and bank holidays here.</p>'}
+        ${off.length > OFF_SHOWN ? `<button class="btn block" data-act="off-all" style="margin-top:10px">${offAll ? 'Show fewer' : `Show all ${off.length}`}</button>` : ''}
+        <form class="stack" data-form="off" style="margin-top:10px"><input type="text" id="off-text" maxlength="40" placeholder="Holiday" aria-label="What the time off is" autocomplete="off">
+        <div class="grid2"><label class="field">First day off<input type="date" id="off-from"></label><label class="field">Last day off<input type="date" id="off-to"></label></div>
+        <p class="muted small" id="off-note" role="status">Leave the last day empty for a single day.</p>
+        <button class="btn primary block">Add time off</button></form></div>
       <div class="card"><h3>Deadlines</h3>
-        ${deadlines || '<p class="muted small">Nothing with a date yet. Add tax, car, insurance and renewals here.</p>'}
+        ${deadlines ||'<p class="muted small">Nothing with a date yet. Add tax, car, insurance and renewals here.</p>'}
         <form class="stack" data-form="admin" style="margin-top:10px"><input type="text" id="admin-text" maxlength="100" placeholder="Something with a date" aria-label="New deadline" autocomplete="off">
         <div class="row"><input type="date" id="admin-due" aria-label="Due date"><button class="btn primary">Add</button></div></form></div>
       ${isCurrent ? weekDots() : ''}`;
@@ -703,6 +724,22 @@ const actions = {
     if (a && !a.del) { store.put('admin', { ...a, done: !a.done }); render(); }
   },
   'admin-del'(el) { if (confirm('Remove this deadline?')) { store.remove('admin', el.dataset.id); render(); } },
+  'off-add'() {
+    const from = $('#off-from').value, to = $('#off-to').value;
+    const rec = life.holidayRec(store.uid(), $('#off-text').value, from, to), clash = rec ? life.holidayClash(rec) : [];
+    if (!rec || clash.length) {
+      // Say what is wrong where the dates are, and put the cursor on the one to fix.
+      $('#off-note').textContent = !from ? 'Choose the first day off.' : to && to < from ? 'The last day is before the first.' : !rec ? 'That is more than a year. Check the dates.'
+        : `That overlaps time off already booked: ${clash.map(h => life.holidayDates(h, today())).join('; ')}.`;
+      $('#off-note').classList.add('late');
+      $(from ? '#off-to' : '#off-from').focus();
+      return;
+    }
+    store.put('admin', rec);
+    render();
+  },
+  'off-del'(el) { if (confirm('Remove this time off?')) { store.remove('admin', el.dataset.id); render(); } },
+  'off-all'() { offAll = !offAll; render(); },
 
   'go-train'() { location.hash = '#train'; },
   start(el) {

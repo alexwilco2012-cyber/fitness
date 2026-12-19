@@ -4,7 +4,7 @@
 
 import { SETUP, START, STAGES, SESSIONS, RANKS } from './programme.js';
 import * as store from './store.js';
-import { parse, today, addDays } from './util.js';
+import { iso, parse, today, addDays, daysBetween } from './util.js';
 
 export const GOAL_PTS = 20;
 export const LEVEL_PTS = 300;
@@ -209,6 +209,58 @@ export function walkStreak() {
     else if (i > 0) break;
   }
   return n;
+}
+
+// ---------- time off ----------
+// Holidays are saved with the deadlines and marked kind: 'holiday'. A copy of the app that does not
+// know about them still keeps them, and shows each one as a deadline dated on its first day.
+// `due` is the first day off and `end` the last. One day off has no `end`, or the same date twice.
+
+export const HOLIDAY = 'Holiday'; // what one is called when it has no name
+export const MAX_HOLIDAY_DAYS = 366;
+const isDay = s => typeof s === 'string' && /^\d{4}-\d\d-\d\d$/.test(s) && iso(parse(s)) === s;
+export const isHoliday = a => !!a && a.kind === 'holiday' && isDay(a.due);
+export const holidayEnd = h => (isDay(h.end) && h.end > h.due ? h.end : h.due);
+export const holidayName = h => (typeof h.text === 'string' && h.text.trim()) || HOLIDAY;
+export const deadlines = () => store.list('admin').filter(a => !isHoliday(a));
+export const holidays = () => store.list('admin').filter(isHoliday).sort((a, b) => a.due.localeCompare(b.due) || holidayEnd(a).localeCompare(holidayEnd(b)) || a.id.localeCompare(b.id));
+export const holidayOn = date => holidays().find(h => h.due <= date && date <= holidayEnd(h)) || null;
+// Those going on now or still to come, soonest first.
+export const holidaysFrom = date => holidays().filter(h => holidayEnd(h) >= date);
+// Monday to Friday days in it. A weekend inside a break is not counted.
+export function workDays(h) {
+  let n = 0;
+  for (let d = h.due, end = holidayEnd(h), i = 0; d <= end && i <= MAX_HOLIDAY_DAYS; d = addDays(d, 1), i++) if (dow(d) < 5) n++;
+  return n;
+}
+// A new record, or null when the dates cannot be used.
+export function holidayRec(id, name, from, to) {
+  const end = to || from;
+  if (!isDay(from) || !isDay(end) || end < from || daysBetween(from, end) > MAX_HOLIDAY_DAYS) return null;
+  return { id, kind: 'holiday', text: (typeof name === 'string' && name.trim()) || HOLIDAY, due: from, end, done: false };
+}
+
+// Time off already booked that shares a day with `rec`. `rec` itself is left out, so it can be changed.
+export const holidayClash = rec => holidays().filter(h => h.id !== rec.id && h.due <= holidayEnd(rec) && rec.due <= holidayEnd(h));
+
+// Written out by hand, so every device words a date the same way.
+const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const dayText = (s, month, year) => `${DAY_NAMES[dow(s)]} ${Number(s.slice(8))}${month ? ` ${MONTH_NAMES[Number(s.slice(5, 7)) - 1]}` : ''}${year ? ` ${s.slice(0, 4)}` : ''}`;
+// "Wed 7 to Fri 9 April". The year is added when it is not this year.
+export function holidayDates(h, now = today()) {
+  const a = h.due, b = holidayEnd(h), split = a.slice(0, 4) !== b.slice(0, 4), year = split || b.slice(0, 4) !== now.slice(0, 4);
+  if (a === b) return dayText(a, true, year);
+  return `${dayText(a, a.slice(0, 7) !== b.slice(0, 7), split)} to ${dayText(b, true, year)}`;
+}
+// "in 12 days", "starts tomorrow", "today", "on now, 3 more days", "last day today", "over".
+export function holidayWhen(h, now = today()) {
+  const n = daysBetween(now, h.due), left = daysBetween(now, holidayEnd(h));
+  if (n > 1) return `in ${n} days`;
+  if (n === 1) return 'starts tomorrow';
+  if (left < 0) return 'over';
+  if (left === 0) return n === 0 ? 'today' : 'last day today';
+  return `on now, ${left} more day${left === 1 ? '' : 's'}`;
 }
 
 // Starting deadlines, taken from the budget notes and the gym programme.
