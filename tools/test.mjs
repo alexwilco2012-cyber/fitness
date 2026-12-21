@@ -269,4 +269,42 @@ test('time off does not change points, streaks or the gym game', () => {
   at('2027-04-07');
   assert.deepEqual(score(), before);
 });
+test('the calorie target follows the latest weigh-in, and a typed figure wins', () => {
+  const before = { ...store.state.settings };
+  const set = o => Object.assign(store.state.settings, { height: null, age: null, goalWeight: 80, activity: 'light', pace: 'steady', kcal: null }, o);
+  const weigh = (date, weight) => { store.state.body[date] = { id: date, date, weight, t: 1 }; };
+  store.state.body = {};
+  at('2026-12-28');
+  set({});
+  assert.deepEqual(life.calorieSum().need, ['your height', 'your age', 'a weigh-in']);
+  assert.equal(life.calorieText(), 'To work this out, add your height, your age and a weigh-in.');
+  assert.equal(life.kcalTarget(), null);
+  set({ height: 180, age: 40 });
+  weigh('2026-12-10', 150); // before the start, so not used
+  assert.deepEqual(life.calorieSum().need, ['a weigh-in']);
+  weigh('2026-12-21', 100); // rest 1930, all 2653.75
+  assert.deepEqual(life.calorieSum(), { kcal: 1950, floored: false, keep: 2650, weight: 100, weekly: 0.6 });
+  store.state.body['2026-12-28'] = { id: '2026-12-28', date: '2026-12-28', weight: null, waist: 100, t: 1 };
+  assert.equal(life.calorieSum().weight, 100, 'a waist on its own changes nothing');
+  weigh('2026-12-27', 90); // rest 1830, all 2516.25: the cut would go below rest
+  assert.equal(life.kcalTarget(), 1850);
+  set({ height: 180, age: 40, pace: 'gentle' });
+  assert.equal(life.kcalTarget(), 2000);
+  set({ height: 180, age: 40, goalWeight: 90 });
+  assert.deepEqual(life.calorieSum(), { kcal: 2500, floored: false, keep: 2500, weight: 90, weekly: 0 });
+  set({ height: 180, age: 40, activity: 'gone', pace: undefined });
+  assert.equal(life.kcalTarget(), 1850, 'an unknown choice uses the usual one');
+  weigh('2026-12-27', 89); // rest 1820
+  for (const activity of ['low', 'light']) { set({ height: 180, age: 40, activity }); assert.equal(life.kcalTarget(), 1850, 'rounding never goes below rest'); }
+  assert.match(life.calorieText(), /stops there/);
+  set({ height: 180, age: 40, goalWeight: 89, kcal: 2000 });
+  assert.match(life.calorieText(), /at your goal\. Your own figure of 2,000 is the one in use\.$/);
+  assert.deepEqual([store.merge({}, {}).settings.activity, store.merge({}, {}).settings.pace], [null, null], 'a filled-in default would win over a choice made on another device');
+  set({ height: 1.8, age: 40 });
+  assert.deepEqual(life.calorieSum().need, ['your height'], 'metres typed by mistake');
+  set({ height: 180, age: 40, kcal: 2200 });
+  assert.equal(life.kcalTarget(), 2200);
+  store.state.settings = before;
+  store.state.body = {};
+});
 console.log(`\n${passed} passed`);

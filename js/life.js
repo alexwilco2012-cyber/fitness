@@ -263,6 +263,57 @@ export function holidayWhen(h, now = today()) {
   return `on now, ${left} more day${left === 1 ? '' : 's'}`;
 }
 
+// ---------- calories ----------
+// Mifflin-St Jeor (the version for men) for the energy used at rest, times how active the days are,
+// less a daily cut until the goal weight is reached. Worked out from the latest weigh-in, never saved,
+// so it follows the weight on every device. A calorie figure typed in by hand is used instead.
+
+export const ACTIVITY = [
+  { id: 'low', name: 'Mostly sitting', x: 1.2 },
+  { id: 'light', name: 'Daily walks and a few gym sessions', x: 1.375 },
+  { id: 'high', name: 'On your feet and training hard most days', x: 1.55 },
+];
+export const PACE = [
+  { id: 'gentle', name: 'Gentle', cut: 500 },
+  { id: 'steady', name: 'Steady', cut: 700 },
+];
+// Saved as empty until picked: a filled-in default would look like a change to the syncing and could
+// undo a choice made on another device.
+export const activityNow = () => ACTIVITY.find(a => a.id === store.state.settings.activity) || ACTIVITY[1];
+export const paceNow = () => PACE.find(p => p.id === store.state.settings.pace) || PACE[1];
+const KCAL_PER_KG = 7700;
+const within = (v, lo, hi) => typeof v === 'number' && v >= lo && v <= hi;
+const to50 = n => Math.round(n / 50) * 50;
+const commas = n => String(n).replace(/\B(?=(\d{3})+$)/g, ',');
+
+// { kcal, floored, keep, weight, weekly } or, when something is missing, { need: [what is missing] }.
+export function calorieSum() {
+  const s = store.state.settings, now = today();
+  const last = store.list('body').filter(b => b.weight && started(b.date) && b.date <= now).sort((a, b) => a.date.localeCompare(b.date)).pop();
+  const need = [];
+  if (!within(s.height, 120, 230)) need.push('your height');
+  if (!within(s.age, 18, 100)) need.push('your age');
+  if (!within(s.goalWeight, 30, 400)) need.push('a goal weight');
+  if (!within(last?.weight, 30, 400)) need.push('a weigh-in');
+  if (need.length) return { need };
+  const weight = last.weight, rest = 10 * weight + 6.25 * s.height - 5 * s.age + 5;
+  const all = rest * activityNow().x;
+  const cut = weight > s.goalWeight ? paceNow().cut : 0;
+  const floor = Math.ceil(rest / 50) * 50, kcal = Math.max(to50(all - cut), floor); // never below what the body uses at rest
+  return { kcal, floored: all - cut < rest, keep: to50(all), weight, weekly: cut ? Math.round(((all - kcal) * 70) / KCAL_PER_KG) / 10 : 0 };
+}
+// The day's calorie target: the figure typed in, or the one worked out, or null.
+export const kcalTarget = () => store.state.settings.kcal || calorieSum().kcal || null;
+// The same sum in words, for the settings pages.
+export function calorieText() {
+  const c = calorieSum();
+  if (c.need) return `To work this out, add ${c.need.join(', ').replace(/, ([^,]*)$/, ' and $1')}.`;
+  const from = `At ${Math.round(c.weight * 10) / 10} kg, about ${commas(c.keep)} kcal a day keeps your weight steady.`;
+  const own = store.state.settings.kcal ? ` Your own figure of ${commas(store.state.settings.kcal)} is the one in use.` : '';
+  if (!c.weekly) return `${from} You are at your goal${own ? `.${own}` : ', so that is the target.'}`;
+  return `${from} ${commas(c.kcal)} should lose about ${c.weekly} kg a week.${c.floored ? ' The target stops there because your body uses about that much at rest.' : ''}${own}`;
+}
+
 // Starting deadlines, taken from the budget notes and the gym programme.
 // Fixed ids and an old timestamp, so any edit or delete on any device wins over them.
 export function seed() {

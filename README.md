@@ -11,7 +11,7 @@ One phone-first app for the day: the daily plan with points and streaks, weekly 
 - **Stages**: the plan starts at two short sessions a week and grows. The app moves you up when enough sessions are done, and repeats the stage when they are not. Nothing about the game is stored: it is worked out from the session log.
 - **Food**: quick add, favourites, tap to add again, and a product search (Open Food Facts).
 - **Progress**: body weight, waist, heaviest set per lift, sessions by week, and the two review checklists.
-- **More**: targets, rank rewards, starting weights for lifts that appear after stage 1, sync, backup, and the programme notes.
+- **More**: targets (the calorie target is worked out from height, age, goal weight and the latest weigh-in, unless you type your own), rank rewards, starting weights for lifts that appear after stage 1, sync, backup, and the programme notes.
 
 ## Where the data lives
 

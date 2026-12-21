@@ -12,6 +12,7 @@ const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const toNum = v => { const n = parseFloat(String(v).replace(',', '.')); return Number.isFinite(n) ? n : null; };
 const show = n => (n == null || n === '' ? '' : String(Math.round(n * 100) / 100));
 const round25 = n => Math.round(n / 2.5) * 2.5;
+const LIMITS = { height: [120, 230, 'Height in cm'], age: [18, 100, 'Age'], kcal: [500, 10000, 'Calories'] };
 const CHECK = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 
 const weekOf = date => Math.floor(daysBetween(START, date) / 7) + 1;
@@ -107,7 +108,7 @@ function nutritionCard(date, withButton) {
   const t = foodTotals(date);
   return `<div class="card"><h3>${date === today() ? 'Eaten today' : 'Eaten'}</h3>
     ${meter('Protein', t.protein, 'g', s.proteinMax, s.proteinMin)}
-    ${meter('Calories', t.kcal, 'kcal', s.kcal)}
+    ${meter('Calories', t.kcal, 'kcal', life.kcalTarget())}
     ${withButton ? '<div style="margin-top:14px"><button class="btn block" data-act="food-open">Add food</button></div>' : ''}
   </div>`;
 }
@@ -483,7 +484,15 @@ const views = {
         <div class="grid2" style="margin-top:10px"><label class="field">Protein from, g<input type="text" inputmode="numeric" data-set="proteinMin" value="${show(s.proteinMin)}"></label>
         <label class="field">Protein to, g<input type="text" inputmode="numeric" data-set="proteinMax" value="${show(s.proteinMax)}"></label></div>
         <p class="muted small" style="margin-top:6px">1.6–2.0 g per kg of goal weight is ${s.goalWeight ? `${Math.round(s.goalWeight * 1.6)}–${Math.round(s.goalWeight * 2)} g` : 'worked out once a goal weight is set'}. <button class="btn sm ghost" data-act="protein-auto">Use that</button></p>
-        <label class="field" style="margin-top:10px">Calories, kcal<input type="text" inputmode="numeric" data-set="kcal" value="${show(s.kcal)}" placeholder="Not set"></label></div>
+        </div>
+      <div class="card"><h3>Calories</h3>
+        <div class="grid2"><label class="field">Height, cm<input type="text" inputmode="decimal" data-set="height" value="${show(s.height)}"></label>
+        <label class="field">Age<input type="text" inputmode="numeric" data-set="age" value="${show(s.age)}"></label></div>
+        <label class="field" style="margin-top:10px">Your usual days<select data-pick="activity">${life.ACTIVITY.map(a => `<option value="${a.id}" ${a.id === life.activityNow().id ? 'selected' : ''}>${a.name}</option>`).join('')}</select></label>
+        <label class="field" style="margin-top:10px">Pace<select data-pick="pace">${life.PACE.map(p => `<option value="${p.id}" ${p.id === life.paceNow().id ? 'selected' : ''}>${p.name}, up to ${p.cut} kcal a day less than you use</option>`).join('')}</select></label>
+        <p class="small" style="margin-top:10px">${life.calorieText()}</p>
+        <p class="muted small" style="margin-top:6px">An estimate that follows your weigh-ins. If your weight moves much faster or slower than this over a month, type your own figure.</p>
+        <label class="field" style="margin-top:10px">Your own figure, kcal<input type="text" inputmode="numeric" data-set="kcal" value="${show(s.kcal)}" placeholder="Leave empty to use the one above"></label></div>
       <div class="card"><h3>Starting weights</h3>
         <p class="muted small" style="margin-bottom:8px">Only for lifts that first appear after stage 1. Enter your last working weight from Hevy and the app starts you at 70–75% of it. Everything in stage 1 starts by feel.</p>
         <table class="plain"><tr><th>Lift</th><th class="r">Last, kg</th><th class="r">Start</th></tr>${rows}</table></div>
@@ -927,8 +936,13 @@ document.addEventListener('input', e => {
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.dataset.set) {
-    const v = toNum(el.value);
+    const v = toNum(el.value.trim().replace(/^(\d{1,3}),(\d{3})$/, '$1$2')); // "2,200" is a thousand, not a decimal
+    const [lo, hi, what] = LIMITS[el.dataset.set] || [];
+    if (what && v != null && (v < lo || v > hi)) { alert(`${what} should be between ${lo} and ${hi}.`); render(); return; }
     store.setSettings({ [el.dataset.set]: v == null ? null : v });
+    render();
+  } else if (el.dataset.pick) {
+    store.setSettings({ [el.dataset.pick]: el.value });
     render();
   } else if (el.dataset.text) {
     store.setSettings({ [el.dataset.text]: el.value.trim() });
