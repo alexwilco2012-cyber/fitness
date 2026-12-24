@@ -1,6 +1,8 @@
-// Local-first storage with optional sync to a private GitHub repo.
-// Every record carries `t` (last change, ms). Deletes are tombstones, so two
-// devices can be merged by taking the newer copy of each record.
+// Everything is saved on the device. js/sync.js keeps it in step with the other devices.
+// Every record carries `t` (last change, ms). Deletes are tombstones, so a copy from another
+// device can be joined without bringing back what was deleted here.
+
+import { today, addDays } from './util.js';
 
 const KEY = 'fit.v1';
 const CFG = 'fit.sync';
@@ -15,9 +17,12 @@ const blank = () => ({
 function read(key) {
   try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
 }
+let full = false;
 function write(key, value) {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage unavailable */ }
+  try { localStorage.setItem(key, JSON.stringify(value)); full = false; } catch { full = true; }
 }
+// True when the last change could not be written to this device, usually because its storage is full.
+export const saveFailed = () => full;
 
 function normalise(data) {
   const base = blank();
@@ -45,9 +50,22 @@ export function remove(coll, id) {
   state[coll][id] = { id, del: true, t: Date.now() };
   save();
 }
+// Targets that past days are scored by. When one changes, the old value is kept in `was` with the last
+// day it applied, oldest first, so days already scored stay as they were.
+const SCORED = ['proteinMin', 'target'];
 export function setSettings(patch) {
-  state.settings = { ...state.settings, ...patch, t: Date.now() };
+  const old = state.settings, was = { ...old.was }, end = addDays(today(), -1);
+  for (const k of SCORED) {
+    if (!(k in patch) || (patch[k] ?? null) === (old[k] ?? null)) continue;
+    const kept = was[k] || [];
+    if (!kept.length || kept[kept.length - 1][0] < end) was[k] = [...kept, [end, old[k] ?? null]];
+  }
+  state.settings = { ...old, ...patch, ...(Object.keys(was).length ? { was } : {}), t: Date.now() };
   save();
+}
+export function settingOn(key, date) {
+  const past = state.settings.was?.[key]?.find(([last]) => date <= last);
+  return past ? past[1] : state.settings[key];
 }
 // Adds starter records that are not there yet. They carry an old timestamp, so they never
 // override a real change, and a deleted one (a tombstone) is not added back.

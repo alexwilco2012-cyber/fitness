@@ -13,7 +13,7 @@ globalThis.Date = class extends RealDate {
 const store = await import('../js/store.js');
 const life = await import('../js/life.js');
 const prog = await import('../js/programme.js');
-const { addDays } = await import('../js/util.js');
+const { addDays, toNum } = await import('../js/util.js');
 
 let n = 0;
 const reset = () => { for (const c of ['sessions', 'food', 'days', 'weeks', 'admin']) store.state[c] = {}; };
@@ -306,5 +306,72 @@ test('the calorie target follows the latest weigh-in, and a typed figure wins', 
   assert.equal(life.kcalTarget(), 2200);
   store.state.settings = before;
   store.state.body = {};
+});
+test('typed numbers: commas for thousands and for decimals, units, and nonsense', () => {
+  const read = { '1,850': 1850, '92,5': 92.5, '1,234.5': 1234.5, '12,345,678': 12345678, ' 80 ': 80, '82.': 82, '1,': 1, '1,85': 1.85, '.5': 0.5, '0,125': 0.125, '-5': -5, '80 kg': 80, '25g': 25, 0: 0 };
+  for (const [text, n] of Object.entries(read)) assert.equal(toNum(text), n, text);
+  for (const text of ['', '  ', 'abc', '12abc', '1.2.3', '1,234,5', '1.234,5', '1e5', '-', '.', 'kg', null, undefined, NaN]) assert.equal(toNum(text), null, String(text));
+  assert.equal(toNum(7.25), 7.25);
+});
+const withSettings = (patch, fn) => { const before = store.state.settings; store.state.settings = { ...before, was: undefined, ...patch }; fn(); store.state.settings = before; };
+test('a new protein target does not rescore days already gone', () => withSettings({ proteinMin: 150 }, () => {
+  for (const d of ['2027-01-13', '2027-01-14', '2027-01-15']) store.state.food[d] = { id: d, date: d, name: 'x', kcal: 1, protein: 160, t: 1 };
+  at('2027-01-15');
+  const protein = d => life.tasksFor(d).find(k => k.id === 'protein');
+  store.setSettings({ proteinMin: 170 });
+  assert.deepEqual(store.state.settings.was, { proteinMin: [['2027-01-14', 150]] });
+  assert.deepEqual(['2027-01-13', '2027-01-14', '2027-01-15'].map(d => protein(d).auto), [true, true, false]);
+  assert.match(protein('2027-01-14').meta, /of 150 g/);
+  store.setSettings({ proteinMin: 180 }); // a second change on the day adds nothing
+  store.setSettings({ proteinMin: 180, budget: 90 }); // nor does saving the same figure
+  assert.deepEqual(store.state.settings.was, { proteinMin: [['2027-01-14', 150]] });
+  at('2027-01-20'); store.setSettings({ proteinMin: null });
+  assert.deepEqual(store.state.settings.was.proteinMin, [['2027-01-14', 150], ['2027-01-19', 180]]);
+  assert.deepEqual(['2027-01-14', '2027-01-15', '2027-01-19', '2027-01-20', '2027-02-01'].map(d => store.settingOn('proteinMin', d)), [150, 180, 180, null, null]);
+  assert.deepEqual(['2027-01-19', '2027-01-20'].map(d => protein(d).locked), [true, false]);
+}));
+test('a new points target counts from its own week, and settings with no history work as before', () => withSettings({ target: null }, () => {
+  at('2027-01-13'); // a Wednesday
+  const usual = life.weekTarget('2027-01-04');
+  assert.equal('was' in store.merge({}, {}).settings, false);
+  store.setSettings({ target: 200 });
+  assert.deepEqual([life.weekTarget('2027-01-04'), life.weekTarget('2027-01-11'), life.weekTarget('2027-01-18')], [usual, 200, 200]);
+  at('2027-01-18'); store.setSettings({ target: 300 }); // a Monday: last week keeps its own
+  assert.deepEqual([life.weekTarget('2027-01-04'), life.weekTarget('2027-01-11'), life.weekTarget('2027-01-18')], [usual, 200, 300]);
+}));
+test('a Nutracheck total is the whole day, for the screen and the points', () => withSettings({ proteinMin: 100 }, () => {
+  const d = '2027-01-12', eat = (id, kcal, protein, date = d) => { store.state.food[id] = { id, date, name: id, kcal, protein, t: 1 }; };
+  eat('a', 300, 40); eat('b', 200.4, 30.4); at(d);
+  assert.deepEqual(life.foodTotals(d), { kcal: 500, protein: 70, total: false });
+  eat(`nc-${d}`, 1900, 90); eat('c', 100, 50); at(d);
+  assert.deepEqual(life.foodTotals(d), { kcal: 1900, protein: 90, total: true });
+  assert.equal(life.tasksFor(d).find(k => k.id === 'protein').auto, false, '90 of 100, not 210');
+  store.remove('food', `nc-${d}`); life.refresh();
+  assert.deepEqual(life.foodTotals(d), { kcal: 600, protein: 120, total: false });
+  assert.deepEqual(life.foodTotals('2027-01-13'), { kcal: 0, protein: 0, total: false });
+}));
+test('a session left open has no length', () => {
+  const s = mins => ({ start: 1e12, end: 1e12 + mins * 6e4 });
+  assert.deepEqual([s(0.2), s(27.4), s(240), s(241), s(2875), { start: 1e12, end: null }].map(life.sessionMins), [1, 27, 240, null, null, null]);
+});
+test('the week count goes past 12, and only weeks that have begun are listed, the latest 12', () => {
+  at('2026-12-20'); assert.deepEqual([life.weekOf('2026-12-20'), life.weeksSoFar(12)], [0, []]);
+  at('2026-12-27'); assert.deepEqual([life.weekOf('2026-12-27'), life.weeksSoFar(12)], [1, ['2026-12-21']]);
+  at('2027-04-05'); // week 16, after the clocks change
+  assert.equal(life.weekOf('2027-04-05'), 16);
+  const weeks = life.weeksSoFar(12);
+  assert.deepEqual([weeks.length, weeks[0], weeks[11], life.weekOf(weeks[0])], [12, '2027-01-18', '2027-04-05', 5]);
+});
+test('a booked day off does not mention work in the walk’s note', () => {
+  store.put('admin', life.holidayRec('h', '', '2027-04-07', '2027-04-09'));
+  at('2027-04-06');
+  const note = d => life.tasksFor(d).find(k => k.id === 'walk_am').meta;
+  assert.deepEqual(['2027-04-06', '2027-04-07', '2027-04-09', '2027-04-16'].map(note), ['30 minutes, before work.', '30 minutes.', '30 minutes.', '30 minutes. Working from home today.']);
+});
+test('the walk streak has no upper limit', () => {
+  for (let d = prog.START; d <= '2028-02-29'; d = addDays(d, 1)) store.state.days[d] = { id: d, date: d, done: { walk_am: true, out_am: true }, t: 1 };
+  at('2028-02-29'); assert.equal(life.walkStreak(), 436);
+  delete store.state.days['2028-02-29']; at('2028-02-29'); assert.equal(life.walkStreak(), 435);
+  delete store.state.days['2028-02-20']; at('2028-02-29'); assert.equal(life.walkStreak(), 8);
 });
 console.log(`\n${passed} passed`);

@@ -2,20 +2,18 @@ import { START, WEEKS, SESSIONS, STAGES, RANKS, ALL_EXERCISES, START_LIFTS, REVI
 import { FORM } from './form.js';
 import * as store from './store.js';
 import * as life from './life.js';
-import { pad, parse, today, addDays, daysBetween } from './util.js';
+import { pad, parse, today, addDays, daysBetween, toNum } from './util.js';
 
 // ---------- helpers ----------
 
 const $ = sel => document.querySelector(sel);
 const fmt = (s, opts) => parse(s).toLocaleDateString('en-GB', opts);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const toNum = v => { const n = parseFloat(String(v).replace(',', '.')); return Number.isFinite(n) ? n : null; };
 const show = n => (n == null || n === '' ? '' : String(Math.round(n * 100) / 100));
 const round25 = n => Math.round(n / 2.5) * 2.5;
 const LIMITS = { height: [120, 230, 'Height in cm'], age: [18, 100, 'Age'], kcal: [500, 10000, 'Calories'] };
 const CHECK = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 
-const weekOf = date => Math.floor(daysBetween(START, date) / 7) + 1;
 const range = ex => (ex.lo === ex.hi ? `${ex.lo}` : `${ex.lo}–${ex.hi}`) + (ex.side ? ' each side' : '');
 const restText = ex => (ex.rest ? (ex.rest >= 120 ? `${ex.rest / 60} min rest` : `${ex.rest} sec rest`) + (/[ab]$/.test(ex.tag) ? ' after the pair' : '') : `straight to ${ex.next}`);
 
@@ -53,11 +51,6 @@ function plan(ex) {
   const lw = START_LIFTS.includes(ex.id) && store.state.settings.lastWeights[ex.id];
   if (lw) return { weights: [round25(lw * 0.725)], hint: `Starting at 70–75% of ${show(lw)} kg. Drop it if that feels heavy.`, last: null };
   return { weights: [], hint: ex.inc == null ? '' : 'No weight logged yet. Start light: you should finish with about 5 reps left.', last: null };
-}
-function foodTotals(date) {
-  let kcal = 0, protein = 0;
-  for (const f of store.list('food')) if (f.date === date) { kcal += f.kcal || 0; protein += f.protein || 0; }
-  return { kcal: Math.round(kcal), protein: Math.round(protein) };
 }
 
 // ---------- UI state ----------
@@ -104,10 +97,9 @@ function meter(label, value, unit, target, zoneMin) {
     <div class="bar${over ? ' over' : ''}"><i style="width:${pct}%"></i>${zone}</div></div>`;
 }
 function nutritionCard(date, withButton) {
-  const s = store.state.settings;
-  const t = foodTotals(date);
+  const t = life.foodTotals(date), from = store.settingOn('proteinMin', date), to = store.state.settings.proteinMax;
   return `<div class="card"><h3>${date === today() ? 'Eaten today' : 'Eaten'}</h3>
-    ${meter('Protein', t.protein, 'g', s.proteinMax, s.proteinMin)}
+    ${meter('Protein', t.protein, 'g', to && Math.max(to, from || 0), from)}
     ${meter('Calories', t.kcal, 'kcal', life.kcalTarget())}
     ${withButton ? '<div style="margin-top:14px"><button class="btn block" data-act="food-open">Add food</button></div>' : ''}
   </div>`;
@@ -249,14 +241,13 @@ function lineChart(points, unit, goal = null) {
 const views = {
   today() {
     const t = today();
-    const week = weekOf(t);
+    const week = life.weekOf(t);
     const stage = life.stageAt(t), ST = STAGES[stage];
     let status;
     if (week < 1) {
       const n = daysBetween(t, START);
       status = `Week 1 starts ${fmt(START, { weekday: 'long', day: 'numeric', month: 'long' })}, in ${plural(n, 'day')}`;
-    } else if (week > WEEKS) status = `12 weeks done · ${ST.name}`;
-    else status = `Week ${week} of ${WEEKS} · ${ST.name}`;
+    } else status = `Week ${week}${week > WEEKS ? '' : ` of ${WEEKS}`} · ${ST.name}`;
 
     const act = active();
     const doneToday = finished().some(s => s.date === t);
@@ -390,9 +381,9 @@ const views = {
       const first = S.exercises[0];
       const sets = (s.sets[first.id] || []).filter(x => x.done);
       const total = Object.values(s.sets).reduce((n, a) => n + a.filter(x => x.done).length, 0);
-      const mins = Math.max(1, Math.round((s.end - s.start) / 60000));
+      const mins = life.sessionMins(s);
       return `<div class="item"><div class="grow"><div class="name">${S.name} <span class="muted" style="font-weight:400">· ${fmt(s.date, { weekday: 'short', day: 'numeric', month: 'short' })}</span></div>
-        <div class="meta">${sets.length ? `${esc(first.name.split(',')[0])} ${sets.map(x => `${show(x.w)}×${x.r}`).join(', ')} · ` : ''}${total} sets · ${mins} min</div></div>
+        <div class="meta">${sets.length ? `${esc(first.name.split(',')[0])} ${sets.map(x => `${show(x.w)}×${x.r}`).join(', ')} · ` : ''}${total} sets${mins ? ` · ${mins} min` : ''}</div></div>
         <button class="icon-btn" data-act="session-del" data-id="${s.id}" aria-label="Delete session">×</button></div>`;
     }).join('');
     return `<div class="head"><div><h1>Train</h1><div class="sub">${esc(ST.name)} · ${esc(ST.mins)}. Five minutes counts.</div></div></div>
@@ -402,7 +393,7 @@ const views = {
   },
 
   food() {
-    const entries = store.list('food').filter(f => f.date === foodDate).sort((a, b) => a.t - b.t);
+    const entries = store.list('food').filter(f => f.date === foodDate).sort((a, b) => a.t - b.t), { total } = life.foodTotals(foodDate);
     const favs = store.list('favs').sort((a, b) => a.name.localeCompare(b.name));
     const favNames = new Set(favs.map(f => f.name));
     const recent = [];
@@ -420,7 +411,7 @@ const views = {
       <button class="btn primary block" data-act="food-open" style="margin-bottom:8px">Add food</button>
       <button class="btn block" data-act="nc-open" style="margin-bottom:12px">Enter the day’s totals from Nutracheck</button>
       ${chips ? `<div class="card"><h3>Tap to add again</h3><div class="chips">${chips}</div></div>` : ''}
-      <div class="card"><h3>Logged</h3>${entries.map(f => `<div class="item"><div class="grow"><div class="name">${esc(f.name)}</div></div>
+      <div class="card"><h3>Logged</h3>${total && entries.length > 1 ? '<p class="muted small" style="margin-bottom:4px">The Nutracheck total is for the whole day, so the other items here are not added on top.</p>' : ''}${entries.map(f => `<div class="item"><div class="grow"><div class="name">${esc(f.name)}</div></div>
         <div class="val">${f.kcal} kcal<br><span class="muted">${show(f.protein)} g protein</span></div>
         <button class="icon-btn" data-act="food-del" data-id="${f.id}" aria-label="Remove ${esc(f.name)}">×</button></div>`).join('') || '<p class="muted small">Nothing logged for this day. Protein first, while the appetite lasts.</p>'}</div>`;
   },
@@ -435,11 +426,11 @@ const views = {
       const sets = (s.sets[liftSel] || []).filter(x => x.done && x.w);
       return sets.length ? { x: s.date, y: Math.max(...sets.map(x => x.w)) } : null;
     }).filter(Boolean);
-    const nowWeek = weekOf(today());
-    const weeks = Array.from({ length: WEEKS }, (_, i) => {
-      const slots = life.weekSlots(addDays(START, i * 7)).map(d => life.slotSession(d));
+    const nowWeek = life.weekOf(today());
+    const weeks = life.weeksSoFar(WEEKS).map(m => {
+      const slots = life.weekSlots(m).map(d => life.slotSession(d)), w = life.weekOf(m);
       const n = slots.filter(Boolean).length;
-      return `<div class="w${i + 1 === nowWeek ? ' now' : ''}">${slots.map((_, j) => `<div class="c${slots.length - j <= n ? ' done' : ''}"></div>`).join('')}<div class="lbl">${i + 1}</div></div>`;
+      return `<div class="w${w === nowWeek ? ' now' : ''}">${slots.map((_, j) => `<div class="c${slots.length - j <= n ? ' done' : ''}"></div>`).join('')}<div class="lbl">${w}</div></div>`;
     }).join('');
     const reviews = store.state.settings.reviews || {};
     const reviewCards = REVIEW_DATES.map(d => `<div class="card"><h3>Review · ${fmt(d, { weekday: 'long', day: 'numeric', month: 'long' })}</h3>
@@ -455,7 +446,7 @@ const views = {
       <div class="card"><h3>Heaviest set per session, kg</h3>
         <select id="lift-sel" aria-label="Lift">${tracked.map(e => `<option value="${e.id}" ${e.id === liftSel ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>
         ${lineChart(liftPts, 'kg')}</div>
-      <div class="card"><h3>Sessions by week</h3><div class="weeks">${weeks}</div></div>
+      <div class="card"><h3>Sessions by week</h3>${weeks ? `<div class="weeks">${weeks}</div>` : `<p class="muted small">Starts ${startDay()}.</p>`}</div>
       ${reviewCards}
       ${entries.length ? `<div class="card"><h3>Measurements</h3>${entries.slice().reverse().slice(0, 20).map(b => `<div class="item"><div class="grow"><div class="name">${fmt(b.date, { weekday: 'short', day: 'numeric', month: 'short' })}</div></div>
         <div class="val">${b.weight ? `${show(b.weight)} kg` : ''}${b.weight && b.waist ? ' · ' : ''}${b.waist ? `${show(b.waist)} cm` : ''}</div>
@@ -530,7 +521,7 @@ function trainActive(s) {
         <input type="text" inputmode="numeric" value="${show(x.r)}" placeholder="${ex.lo === ex.hi ? ex.lo : `${ex.lo}–${ex.hi}`}" data-setin="${ex.id}:${i}:r" aria-label="${esc(ex.name)} set ${i + 1} reps">
         <button class="tick" data-act="tick" data-ex="${ex.id}" data-i="${i}" aria-label="Set ${i + 1} done" aria-pressed="${x.done}">${CHECK}</button></div>`).join('')}</div></div>`;
   }).join('');
-  return `<div class="head"><div><h1>${S.name}</h1><div class="sub">${s.date < START && s.stage ? 'Setup' : `Week ${s.week}`}${ST ? ` · ${ST.name}` : ''} · ${esc(S.focus)}</div></div></div>
+  return `<div class="head"><div><h1>${S.name}</h1><div class="sub">${s.date < START && s.stage ? 'Setup' : `Week ${life.weekOf(s.date)}`}${ST ? ` · ${ST.name}` : ''} · ${esc(S.focus)}</div></div></div>
     ${ST ? `<div class="card small">${esc(ST.note)}</div>` : ''}
     ${cards}
     <p class="muted small" style="text-align:center;margin-bottom:10px">Bad day? Two easy sets of the first lift and you can finish. It scores the same.</p>
@@ -716,8 +707,7 @@ const actions = {
   },
   'goal-del'(el) { editWeek(w => w.goals.splice(+el.dataset.i, 1)); },
   'spend-add'() {
-    // Accept "£45" and "1,050": drop the pound sign, and commas that group thousands.
-    const raw = $('#spend').value.replace(/[£\s]/g, '').replace(/,(?=\d{3}(\D|$))/g, ''), v = toNum(raw);
+    const raw = $('#spend').value.replace(/[£\s]/g, ''), v = toNum(raw);
     if (raw && (v == null || v < 0)) { $('#spend').focus(); return; }
     $('#spend').blur();
     editWeek(w => { w.spend = raw ? Math.round(v * 100) / 100 : null; });
@@ -754,7 +744,7 @@ const actions = {
   start(el) {
     if (active()) { location.hash = '#train'; return; }
     const type = el.dataset.type;
-    const week = Math.min(WEEKS, Math.max(1, weekOf(today())));
+    const week = Math.max(1, life.weekOf(today()));
     const stage = life.stageAt(today());
     const sets = {};
     for (const ex of sessionAt(type, stage).exercises) {
@@ -822,16 +812,16 @@ const actions = {
     renderSheet();
   },
   'nc-save'() {
-    const kcal = toNum(sheet.kcal), protein = toNum(sheet.protein) || 0;
-    if (kcal == null) { alert('Enter the calorie total.'); return; }
+    const kcal = toNum(sheet.kcal), protein = toNum(sheet.protein || 0);
+    if (kcal == null || protein == null) { alert('Enter the calorie total, and the protein as a number.'); return; }
     store.put('food', { id: `nc-${foodDate}`, date: foodDate, name: 'Nutracheck day total', kcal: Math.round(kcal), protein: Math.round(protein * 10) / 10 });
     sheet = null; renderSheet(); render();
   },
   'sheet-close'() { sheet = null; renderSheet(); },
   'sheet-tab'(el) { sheet.tab = el.dataset.tab; renderSheet(); },
   'food-add'() {
-    const name = sheet.name.trim(), kcal = toNum(sheet.kcal), protein = toNum(sheet.protein) || 0;
-    if (!name || kcal == null) { alert('Give it a name and a calorie figure.'); return; }
+    const name = sheet.name.trim(), kcal = toNum(sheet.kcal), protein = toNum(sheet.protein || 0);
+    if (!name || kcal == null || protein == null) { alert('Give it a name, and the calories and protein as numbers.'); return; }
     addFood(name, kcal, protein, sheet.fav);
     sheet = null; renderSheet(); render();
   },
@@ -860,6 +850,7 @@ const actions = {
 
   'body-save'() {
     const weight = toNum($('#b-weight').value), waist = toNum($('#b-waist').value), date = $('#b-date').value || today();
+    if ((weight == null && $('#b-weight').value.trim()) || (waist == null && $('#b-waist').value.trim())) { alert('Enter the measurements as numbers.'); return; }
     if (weight == null && waist == null) { alert('Enter a weight, a waist measurement, or both.'); return; }
     if (life.started(today()) && !life.started(date)) { alert(`Choose a date from ${startDay()} on.`); return; }
     const prev = store.state.body[date];
@@ -936,8 +927,8 @@ document.addEventListener('input', e => {
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.dataset.set) {
-    const v = toNum(el.value.trim().replace(/^(\d{1,3}),(\d{3})$/, '$1$2')); // "2,200" is a thousand, not a decimal
-    const [lo, hi, what] = LIMITS[el.dataset.set] || [];
+    const v = toNum(el.value), [lo, hi, what] = LIMITS[el.dataset.set] || [];
+    if (v == null && el.value.trim()) { alert('That is not a number.'); render(); return; }
     if (what && v != null && (v < lo || v > hi)) { alert(`${what} should be between ${lo} and ${hi}.`); render(); return; }
     store.setSettings({ [el.dataset.set]: v == null ? null : v });
     render();
@@ -950,6 +941,7 @@ document.addEventListener('change', e => {
   } else if (el.dataset.lw) {
     const lastWeights = { ...store.state.settings.lastWeights };
     const v = toNum(el.value);
+    if (v == null && el.value.trim()) { alert('That is not a number.'); render(); return; }
     if (v == null) delete lastWeights[el.dataset.lw]; else lastWeights[el.dataset.lw] = v;
     store.setSettings({ lastWeights });
     render();

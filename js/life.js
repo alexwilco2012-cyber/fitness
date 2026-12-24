@@ -23,7 +23,7 @@ const weekDays = monday => [0, 1, 2, 3, 4, 5, 6].map(i => addDays(monday, i));
 // Everything here is worked out from the session log, so nothing extra is saved and two devices
 // always agree. Only planned sessions score: each one fills a slot (a training day) in its week.
 
-let idx = { protein: {} };
+let idx = { food: {} };
 let blocks = []; // the stages as they actually run: { from, stage, again }
 let fills = {}; // slot date -> the session that filled it
 let bonus = {}; // session id -> { full, best }
@@ -33,6 +33,19 @@ export const stageAt = date => blockAt(date).stage;
 export const gymSlot = s => s >= START && STAGES[stageAt(s)].days.includes(dow(s));
 export const weekSlots = monday => weekDays(monday).filter(gymSlot);
 export const slotSession = slot => fills[slot] || null;
+export const weekOf = date => Math.floor(daysBetween(START, date) / 7) + 1;
+// The Mondays of the weeks that have begun, oldest first, `max` at most. The plan can run past its 12
+// weeks, because a stage can repeat.
+export function weeksSoFar(max) {
+  const out = [];
+  for (let m = START, t = today(); m <= t; m = addDays(m, 7)) out.push(m);
+  return out.slice(-max);
+}
+
+// A session's length in whole minutes, or null when it was left open.
+const LEFT_OPEN = 4 * 36e5;
+export const leftOpen = (s, now = Date.now()) => (s.end || now) - s.start > LEFT_OPEN;
+export const sessionMins = s => (!s.end || leftOpen(s) ? null : Math.max(1, Math.round((s.end - s.start) / 60000)));
 
 // Pairs a week's sessions with its slots. A session fills its own day first, then the nearest
 // earlier day still empty, then the next one to come. One session a day counts.
@@ -49,11 +62,17 @@ function fillWeek(monday, days, byDate) {
 
 // Rebuilt once per render, so scoring many days does not rescan the logs each time.
 export function refresh() {
-  const protein = {}, byDate = {};
-  for (const f of store.list('food')) protein[f.date] = (protein[f.date] || 0) + (f.protein || 0);
+  const food = {}, byDate = {};
+  for (const f of store.list('food')) {
+    const sum = food[f.date] ||= { kcal: 0, protein: 0, total: false };
+    if (sum.total) continue;
+    // Nutracheck's figure is for the whole day, so anything else logged that day is already in it.
+    if (f.id === `nc-${f.date}`) { sum.kcal = sum.protein = 0; sum.total = true; }
+    sum.kcal += f.kcal || 0; sum.protein += f.protein || 0;
+  }
   const log = store.list('sessions').filter(s => s.end).sort((a, b) => a.start - b.start);
   for (const s of log) if (s.date >= START && !byDate[s.date]) byDate[s.date] = s;
-  idx = { protein };
+  idx = { food };
 
   // Run the stages. A finished one with too few sessions is repeated; one still going, or yet to
   // come, is taken to pass, so later weeks can be shown. A session already done at a later stage
@@ -120,6 +139,11 @@ export function game() {
   const next = RANKS.find(r => r.at > total) || null;
   return { total, streak, best, shields, used, rank, next, toShield: SHIELD_EVERY - (total % SHIELD_EVERY) };
 }
+// What was eaten on a day, as of the last refresh(). `total` is true when it is Nutracheck's figure.
+export function foodTotals(date) {
+  const f = idx.food[date];
+  return { kcal: Math.round(f?.kcal || 0), protein: Math.round(f?.protein || 0), total: !!f?.total };
+}
 export const isAgain = date => date >= START && blockAt(date).again;
 
 const manual = date => {
@@ -132,7 +156,7 @@ const manual = date => {
 const NO_PM_WALK = '2026-12-17';
 
 export function tasksFor(date) {
-  const d = dow(date), s = store.state.settings, out = [];
+  const d = dow(date), out = [];
   if (date === SETUP) {
     // Ticks itself once a session is logged that day; it can also be ticked by hand.
     const logged = store.list('sessions').some(s => s.end && s.date === SETUP);
@@ -150,17 +174,17 @@ export function tasksFor(date) {
     });
   }
   if (d <= 3) {
-    out.push({ id: 'walk_am', t: '', name: 'Walk Roo, then her breakfast', meta: '30 minutes, before work.', pts: 10 });
+    out.push({ id: 'walk_am', t: '', name: 'Walk Roo, then her breakfast', meta: holidayOn(date) ? '30 minutes.' : '30 minutes, before work.', pts: 10 });
     if (date < NO_PM_WALK) out.push({ id: 'walk_pm', t: '17:30', name: 'Evening walk with Roo', meta: 'Straight after getting home.', pts: 10 });
   } else if (d === 4) {
-    out.push({ id: 'walk_am', t: '', name: 'Walk Roo, then her breakfast', meta: '30 minutes. Working from home today.', pts: 10 });
+    out.push({ id: 'walk_am', t: '', name: 'Walk Roo, then her breakfast', meta: holidayOn(date) ? '30 minutes.' : '30 minutes. Working from home today.', pts: 10 });
   } else {
     out.push({ id: 'out_am', t: '', name: 'Morning out with Roo', meta: 'An hour or more, with Anna.', pts: 15 });
     if (date < NO_PM_WALK) out.push({ id: 'walk_pm', t: d === 5 ? '17:30' : '17:45', name: 'Evening walk with Roo', meta: 'With Anna.', pts: 10 });
   }
   if (d === 6) out.push({ id: 'checkin', t: '17:30', name: 'Week check-in', meta: 'Look back, set next week’s goals, enter the spending total.', pts: 15 });
 
-  const min = s.proteinMin, got = Math.round(idx.protein[date] || 0);
+  const min = store.settingOn('proteinMin', date), got = foodTotals(date).protein;
   out.push({
     id: 'protein', t: '20:00', name: 'Protein target hit', pts: 10, auto: !!min && got >= min, locked: !!min,
     meta: min ? `${got} of ${min} g logged. Ticks itself at ${min} g.` : 'Tick it when you have hit your target.',
@@ -184,7 +208,7 @@ const goalPts = monday => (started(monday) ? weekRec(monday).goals.filter(g => g
 export const weekPts = monday => weekDays(monday).reduce((n, d) => n + ptsFor(d), goalPts(monday) + gameWeekPts(monday));
 export const weekMax = monday => weekDays(monday).reduce((n, d) => n + maxFor(d), 0);
 export function weekTarget(monday) {
-  const set = Number(store.state.settings.target);
+  const set = Number(store.settingOn('target', addDays(monday, 6)));
   return set > 0 ? set : Math.round((weekMax(monday) * 0.8) / 10) * 10;
 }
 export const budget = () => {
@@ -203,10 +227,10 @@ export function lifetime() {
 // Mornings in a row with Roo walked. Today only counts once it is ticked.
 export function walkStreak() {
   let n = 0;
-  for (let s = today(), i = 0; i < 400 && started(s); i++, s = addDays(s, -1)) {
+  for (let s = today(); started(s); s = addDays(s, -1)) {
     const m = manual(s);
     if (m.walk_am || m.out_am) n++;
-    else if (i > 0) break;
+    else if (s < today()) break;
   }
   return n;
 }
