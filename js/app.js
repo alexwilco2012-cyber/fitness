@@ -64,14 +64,21 @@ let offAll = false; // the whole time-off list, or only the next few
 const OFF_SHOWN = 3;
 let liftSel = 'smithsquat';
 let sheet = null;
-let rest = null;
+let rest = null; // the rest being counted down: { end, label, rung }
 let audio = null;
-let drawn = null; // the data the page was last drawn from
 
 const route = () => {
   const r = location.hash.slice(1);
   return ['today', 'week', 'train', 'food', 'progress', 'settings'].includes(r) ? r : 'today';
 };
+
+// The food date, when the calendar has moved on but the screen has not yet.
+const foodDay = () => (foodDate === lastToday ? today() : foodDate);
+
+let drawn = null; // the data the page was last drawn from
+let drawnPage = '';
+let behind = false; // something has changed since, but a form is in use
+let pressed = false; // a finger is down, so what is under it has to stay
 
 function render() {
   const r = route();
@@ -79,14 +86,55 @@ function render() {
   const t = today();
   if (t !== lastToday) {
     if (planDate === lastToday) planDate = t;
+    if (foodDate === lastToday) foodDate = t;
     if (weekSel === life.mondayOf(lastToday)) weekSel = life.mondayOf(t);
     lastToday = t;
   }
+  const page = `${r} ${{ today: planDate, week: weekSel, food: foodDate }[r] || ''}`, putBack = keepPlace(page === drawnPage);
   life.refresh();
-  drawn = store.state;
   $('#view').innerHTML = views[r]();
+  putBack();
+  drawn = store.state; drawnPage = page; behind = false;
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === r));
+  keepAwake();
 }
+
+const TYPED = 'input:not([type=checkbox]):not([type=file])';
+// What has been typed but not saved. The boxes of a gym session save as they are typed in.
+const halfTyped = () => [...$('#view').querySelectorAll(TYPED)].filter(i => i.value !== i.defaultValue && !i.dataset.setin);
+const clearTyped = (...ids) => ids.forEach(id => { const i = $(id); i.value = i.defaultValue; });
+// A way to find the same control again on the page drawn next, or '' when it has nothing to go by.
+function nameOf(el) {
+  if (el.id) return `#${el.id}`;
+  if (el.tagName === 'SUMMARY') return `details[data-k="${el.parentElement.dataset.k}"] > summary`;
+  const form = el.closest('form')?.dataset.form, marks = [...el.attributes].filter(a => /^(data-|href$)/.test(a.name)).map(a => `[${a.name}="${CSS.escape(a.value)}"]`).join('');
+  return form || marks ? `${form ? `form[data-form="${form}"] ` : ''}${el.tagName}${marks}` : '';
+}
+
+// Drawing replaces the whole page, so the focus, the scrolling and, on the same page, the open guides and
+// anything half-typed are noted first. The function given back puts them on the new one.
+function keepPlace(samePage) {
+  const view = $('#view'), el = document.activeElement, y = window.scrollY, x = $('.chips')?.scrollLeft;
+  const focus = view.contains(el) && nameOf(el), caret = focus && el.matches('input[type=text]') ? [el.selectionStart, el.selectionEnd] : null;
+  const open = samePage ? [...view.querySelectorAll('details[open]')].map(d => d.dataset.k) : [];
+  const typed = samePage ? halfTyped().map(i => [nameOf(i), i.value]) : [];
+  return () => {
+    for (const d of view.querySelectorAll('details')) if (open.includes(d.dataset.k)) d.open = true;
+    for (const [name, value] of typed) { const i = view.querySelector(name); if (i) i.value = value; }
+    const now = focus && view.querySelector(focus);
+    if (now) { now.focus({ preventScroll: true }); if (caret) now.setSelectionRange(...caret); }
+    if (x && $('.chips')) $('.chips').scrollLeft = x;
+    window.scrollTo(0, y);
+  };
+}
+
+// For changes that were not asked for here: a sync, another day, coming back to the app. They wait while
+// something is being typed, and are shown as soon as that is over.
+const inUse = () => !!sheet || pressed || halfTyped().length > 0 || !!document.activeElement?.matches(`${TYPED}, select`);
+function redraw() {
+  if (inUse()) behind = true; else render();
+}
+const catchUp = () => { if (behind) setTimeout(() => { if (behind) redraw(); }, 300); };
 
 // ---------- shared pieces ----------
 
@@ -140,7 +188,7 @@ function gameCard(full) {
     <p class="small" style="margin-top:8px">${nextLine}</p>
     <p class="small ${q.won ? 'won' : 'muted'}" style="margin-top:4px">${questLine}</p>
     ${full ? `<p class="muted small" style="margin-top:4px">${g.shields < life.MAX_SHIELDS ? `${plural(g.toShield, 'session')} to the next shield. ` : 'Both shields ready. '}A missed session uses a shield and your streak survives.</p>
-    <details class="how" style="margin-top:8px"><summary>All ranks</summary><div class="ranks">${ladder}</div></details>` : ''}</div>`;
+    <details class="how" data-k="ranks"><summary>All ranks</summary><div class="ranks">${ladder}</div></details>` : ''}</div>`;
 }
 const money = n => `£${Math.round(n * 100) % 100 === 0 ? Math.round(n) : n.toFixed(2)}`;
 const dayMonth = s => fmt(s, { day: 'numeric', month: 'short' });
@@ -172,7 +220,7 @@ function planCard(date) {
 function howBlock(ex, summary, extra = '') {
   const f = FORM[ex.id] || { how: [], watch: [] };
   const demo = `https://www.youtube.com/results?search_query=${encodeURIComponent(`${ex.name.split(',')[0]} ${ex.kit === 'Smith' ? 'smith machine ' : ''}proper form`)}`;
-  return `<details class="how"><summary>${summary}</summary>
+  return `<details class="how" data-k="how-${ex.id}"><summary>${summary}</summary>
     <h4>Setup</h4><p>${esc(ex.setup)}</p>
     ${f.how.length ? `<h4>The movement</h4><ol>${f.how.map(x => `<li>${esc(x)}</li>`).join('')}</ol>` : ''}
     ${f.watch.length ? `<h4>Watch for</h4><ul>${f.watch.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
@@ -198,7 +246,7 @@ function weightCard() {
     if (goal && last.weight > goal) parts.push(`${show(last.weight - goal)} kg to goal`);
     line = parts.join(' · ');
   }
-  return `<div class="card"><div class="row between"><h3 style="margin:0">Weight</h3><a class="small" href="#progress" style="color:var(--accent-text);font-weight:600;text-decoration:none">Graph</a></div>
+  return `<div class="card"><div class="row between"><h3 style="margin:0">Weight</h3><a class="link small" href="#progress">Graph</a></div>
     <div class="row" style="margin-top:8px"><div class="grow"><span class="big num">${last ? show(last.weight) : '–'}</span> <span class="muted">kg</span></div>
       <input id="w-quick" type="text" inputmode="decimal" placeholder="Today, kg" aria-label="Today's weight in kg" style="width:112px"><button class="btn primary" data-act="weight-quick">Log</button></div>
     <p class="muted small" style="margin-top:6px">${line}</p></div>`;
@@ -307,8 +355,8 @@ const views = {
     const w = life.weekRec(m);
     const goals = w.goals.map((g, i) => `<div class="tl${g.d ? ' done' : ''}"><div class="grow"><div class="nm">${esc(g.t)}</div></div>
       ${life.started(m) ? `<span class="pill${g.d ? '' : ' plain'}">+${life.GOAL_PTS}</span>` : ''}
-      <button class="tick" data-act="goal-tick" data-i="${i}" aria-label="${esc(g.t)} done" aria-pressed="${!!g.d}">${CHECK}</button>
-      <button class="icon-btn" data-act="goal-del" data-i="${i}" aria-label="Remove goal">×</button></div>`).join('');
+      <button class="tick" data-act="goal-tick" data-i="${i}" data-t="${esc(g.t)}" aria-label="${esc(g.t)} done" aria-pressed="${!!g.d}">${CHECK}</button>
+      <button class="icon-btn" data-act="goal-del" data-i="${i}" data-t="${esc(g.t)}" aria-label="Remove goal">×</button></div>`).join('');
 
     const budget = life.budget(), left = budget - (w.spend || 0);
     const moneyTop = w.spend == null
@@ -377,7 +425,7 @@ const views = {
         <p class="small" style="margin-top:2px">${esc(S.focus)} <span class="muted">· ${esc(S.when)}</span></p>
         <p class="muted small" style="margin:6px 0 12px">${lifts}</p>
         <button class="btn ${k === next ? 'primary' : ''} block" data-act="start" data-type="${k}">Start ${S.name}</button>
-        <details class="how" style="margin-top:10px"><summary>Exercise guide</summary><div class="guide-list">${S.exercises.map(e => howBlock(e, `${e.tag} · ${esc(e.name)} <span style="font-weight:400">· ${e.sets} × ${range(e)}</span>`)).join('')}</div></details></div>`;
+        <details class="how" data-k="guide-${k}"><summary>Exercise guide</summary><div class="guide-list">${S.exercises.map(e => howBlock(e, `${e.tag} · ${esc(e.name)} <span style="font-weight:400">· ${e.sets} × ${range(e)}</span>`)).join('')}</div></details></div>`;
     }).join('');
     const hist = finished().reverse().slice(0, 30).map(s => {
       const S = sessionAt(s.type, s.stage);
@@ -405,7 +453,7 @@ const views = {
       recent.push(f);
       if (recent.length >= 8) break;
     }
-    const chip = (f, kind) => `<button class="chip" data-act="food-again" data-kind="${kind}" data-id="${f.id}"><b>${esc(f.name)}</b><span>${f.kcal} kcal · ${show(f.protein)} g</span></button>`;
+    const chip = (f, kind) => `<button class="chip" data-act="food-again" data-kind="${kind}" data-id="${f.id}" data-t="${esc(f.name)}"><b>${esc(f.name)}</b><span>${f.kcal} kcal · ${show(f.protein)} g</span></button>`;
     const chips = [...favs.map(f => chip(f, 'favs')), ...recent.map(f => chip(f, 'food'))].join('');
     const label = foodDate === today() ? 'Today' : foodDate === addDays(today(), -1) ? 'Yesterday' : fmt(foodDate, { weekday: 'short', day: 'numeric', month: 'short' });
     return `<div class="head"><div><h1>Food</h1><div class="sub">${label}</div></div>
@@ -496,10 +544,10 @@ const views = {
         <label class="field">Access token<input type="password" id="sync-token" value="${esc(cfg.token)}" placeholder="github_pat_…" autocomplete="off"></label>
         <div class="row"><button class="btn primary grow" data-act="sync-save">Save and sync</button>${cfg.token ? '<button class="btn danger" data-act="sync-off">Turn off</button>' : ''}</div>
         <p class="small" id="sync-stat">${syncText()}</p>
-        <details class="small muted"><summary>How to make the token</summary><p style="margin-top:6px">On github.com: Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token. Under Repository access choose “Only select repositories” and pick the data repo. Under Permissions set Contents to “Read and write”. Copy the token and paste it here. It is stored on this device only.</p></details></div></div>
+        <details class="small muted" data-k="token"><summary>How to make the token</summary><p style="margin-top:6px">On github.com: Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token. Under Repository access choose “Only select repositories” and pick the data repo. Under Permissions set Contents to “Read and write”. Copy the token and paste it here. It is stored on this device only.</p></details></div></div>
       <div class="card"><h3>Backup</h3><div class="row"><button class="btn grow" data-act="export">Export</button><label class="btn grow">Import<input type="file" id="import-file" accept="application/json,.json" hidden></label></div></div>
-      <div class="card"><h3>Programme notes</h3>${GUIDE.map(g => `<details class="guide"><summary>${esc(g.title)}</summary><ul>${g.items.map(i => `<li>${esc(i)}</li>`).join('')}</ul></details>`).join('')}
-        <details class="guide"><summary>The stages</summary><ul>${Object.values(STAGES).map(x => `<li>${esc(x.name)}: ${x.weeks ? `${x.weeks} weeks, ` : ''}${x.days.length} days a week, ${esc(x.mins)}. ${esc(x.note)}</li>`).join('')}</ul></details></div>`;
+      <div class="card"><h3>Programme notes</h3>${GUIDE.map((g, i) => `<details class="guide" data-k="note-${i}"><summary>${esc(g.title)}</summary><ul>${g.items.map(i => `<li>${esc(i)}</li>`).join('')}</ul></details>`).join('')}
+        <details class="guide" data-k="note-stages"><summary>The stages</summary><ul>${Object.values(STAGES).map(x => `<li>${esc(x.name)}: ${x.weeks ? `${x.weeks} weeks, ` : ''}${x.days.length} days a week, ${esc(x.mins)}. ${esc(x.note)}</li>`).join('')}</ul></details></div>`;
   },
 };
 
@@ -544,10 +592,22 @@ function syncText() {
 
 // ---------- food sheet ----------
 
+const onDay = date => (date === today() ? '' : `, ${fmt(date, { weekday: 'short', day: 'numeric', month: 'short' })}`);
+let moved = -1e3; // when a sheet last opened or closed
+let shown = null; // the sheet on screen, so drawing it again does not slide it up again
+
 function renderSheet() {
   const el = $('#sheet');
-  if (!sheet) { el.hidden = true; el.innerHTML = ''; return; }
+  if (!sheet) { if (shown) moved = performance.now(); shown = null; el.hidden = true; el.innerHTML = ''; return; }
+  const again = shown === sheet, y = $('#sheet .panel')?.scrollTop || 0;
   el.hidden = false;
+  drawSheet(el);
+  if (!again) moved = performance.now();
+  shown = sheet;
+  el.classList.toggle('still', again);
+  if (again) $('#sheet .panel').scrollTop = y;
+}
+function drawSheet(el) {
   let body;
   if (sheet.win) {
     const w = sheet.win;
@@ -560,7 +620,7 @@ function renderSheet() {
   }
   if (sheet.nc) {
     el.innerHTML = `<div class="panel stack" role="dialog" aria-label="Nutracheck totals">
-      <div class="row between"><h2>Nutracheck totals</h2><button class="icon-btn" data-act="sheet-close" aria-label="Close">×</button></div>
+      <div class="row between"><h2>Nutracheck totals${onDay(sheet.date)}</h2><button class="icon-btn" data-act="sheet-close" aria-label="Close">×</button></div>
       <p class="muted small">Keep logging food in Nutracheck, then copy the day’s two numbers from its diary here. Entering them again later replaces the earlier figures, so the day is never counted twice.</p>
       <div class="grid2"><label class="field">Calories, kcal<input type="text" inputmode="numeric" data-sh="kcal" value="${esc(sheet.kcal)}"></label>
       <label class="field">Protein, g<input type="text" inputmode="decimal" data-sh="protein" value="${esc(sheet.protein)}"></label></div>
@@ -577,7 +637,7 @@ function renderSheet() {
   } else if (sheet.tab === 'search') {
     const res = sheet.loading ? '<p class="muted small">Searching…</p>'
       : sheet.err ? `<p class="status-bad small">${esc(sheet.err)}</p>`
-      : sheet.results ? (sheet.results.map((p, i) => `<div class="item"><button class="grow" data-act="food-pick" data-i="${i}" style="all:unset;flex:1;min-width:0;cursor:pointer"><div class="name">${esc(p.name)}</div><div class="meta">${Math.round(p.kcal)} kcal · ${show(p.protein)} g protein per 100 g</div></button></div>`).join('') || '<p class="muted small">No matches with nutrition data. Try fewer words, or use Quick add.</p>')
+      : sheet.results ? (sheet.results.map((p, i) => `<div class="item"><button class="grow" data-act="food-pick" data-i="${i}" style="all:unset;flex:1;min-width:0;min-height:44px;cursor:pointer"><div class="name">${esc(p.name)}</div><div class="meta">${Math.round(p.kcal)} kcal · ${show(p.protein)} g protein per 100 g</div></button></div>`).join('') || '<p class="muted small">No matches with nutrition data. Try fewer words, or use Quick add.</p>')
       : '<p class="muted small">Searches Open Food Facts, a free public food database.</p>';
     body = `<form class="row" data-form="search"><input type="search" data-sh="q" value="${esc(sheet.q)}" placeholder="e.g. skyr, chicken breast" enterkeyhint="search"><button class="btn primary">Search</button></form><div>${res}</div>`;
   } else {
@@ -590,7 +650,7 @@ function renderSheet() {
       ${favs.length ? `<div><h3 class="muted small" style="margin-top:8px">Favourites</h3>${favs.map(f => `<div class="item"><div class="grow"><div class="name">${esc(f.name)}</div><div class="meta">${f.kcal} kcal · ${show(f.protein)} g</div></div><button class="icon-btn" data-act="fav-del" data-id="${f.id}" aria-label="Remove favourite">×</button></div>`).join('')}</div>` : ''}`;
   }
   el.innerHTML = `<div class="panel stack" role="dialog" aria-label="Add food">
-    <div class="row between"><h2>Add food</h2><button class="icon-btn" data-act="sheet-close" aria-label="Close">×</button></div>
+    <div class="row between"><h2>Add food${onDay(foodDay())}</h2><button class="icon-btn" data-act="sheet-close" aria-label="Close">×</button></div>
     ${sheet.product ? '' : `<div class="seg"><button class="${sheet.tab === 'quick' ? 'on' : ''}" data-act="sheet-tab" data-tab="quick">Quick add</button><button class="${sheet.tab === 'search' ? 'on' : ''}" data-act="sheet-tab" data-tab="search">Search</button></div>`}
     ${body}</div>`;
 }
@@ -623,7 +683,7 @@ async function searchFood() {
 }
 
 function addFood(name, kcal, protein, fav) {
-  store.put('food', { id: store.uid(), date: foodDate, name, kcal: Math.round(kcal), protein: Math.round(protein * 10) / 10 });
+  store.put('food', { id: store.uid(), date: foodDay(), name, kcal: Math.round(kcal), protein: Math.round(protein * 10) / 10 });
   if (fav && !store.list('favs').some(f => f.name === name)) store.put('favs', { id: store.uid(), name, kcal: Math.round(kcal), protein: Math.round(protein * 10) / 10 });
 }
 
@@ -641,33 +701,91 @@ function beep() {
     });
   } catch { /* no sound available */ }
 }
-function startRest(secs, label) {
-  rest = { end: Date.now() + secs * 1000, label, rung: false };
+// Sound has to be switched on by a tap.
+function readySound() {
+  try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch { /* no audio */ }
+}
+const REST = 'fit.rest'; // kept on the device, so a reload carries on counting
+function setRest(next) {
+  rest = next;
+  try { if (rest) localStorage.setItem(REST, JSON.stringify(rest)); else localStorage.removeItem(REST); } catch { /* storage unavailable */ }
   drawRest();
 }
 function drawRest() {
-  const el = $('#timer');
-  if (!rest) { el.hidden = true; return; }
-  const left = Math.ceil((rest.end - Date.now()) / 1000);
+  const el = $('#timer'), left = rest && Math.ceil((rest.end - Date.now()) / 1000);
+  if (rest && left <= -20) { setRest(null); return; }
+  el.hidden = !rest;
+  if (!rest) return;
   if (left <= 0 && !rest.rung) { rest.rung = true; beep(); }
-  if (left <= -20) { rest = null; el.hidden = true; return; }
-  const up = left <= 0;
-  const shown = Math.max(0, left);
-  el.hidden = false;
-  el.classList.toggle('up', up);
-  el.innerHTML = `<span class="t">${Math.floor(shown / 60)}:${pad(shown % 60)}</span><span class="l">${up ? 'Go' : esc(rest.label)}</span>
-    ${up ? '' : '<button data-act="rest-cut" aria-label="Take off 15 seconds">−15s</button><button data-act="rest-add" aria-label="Add 15 seconds">+15s</button>'}<button data-act="rest-skip">${up ? 'OK' : 'Skip'}</button>`;
+  // Only the digits change from one second to the next. A button drawn again under a finger loses the tap.
+  const mode = left <= 0 ? 'Go' : rest.label, secs = Math.max(0, left);
+  if (el.dataset.mode !== mode) {
+    el.dataset.mode = mode;
+    el.classList.toggle('up', left <= 0);
+    if (!el.firstChild) {
+      el.innerHTML = '<span class="t"></span><span class="l"></span><button data-act="rest-cut" aria-label="Take off 15 seconds">−15s</button><button data-act="rest-add" aria-label="Add 15 seconds">+15s</button><button data-act="rest-skip"></button>';
+    }
+    el.querySelector('.l').textContent = mode;
+    el.querySelectorAll('[data-act="rest-cut"], [data-act="rest-add"]').forEach(b => { b.hidden = left <= 0; });
+    el.querySelector('[data-act="rest-skip"]').textContent = left <= 0 ? 'OK' : 'Skip';
+  }
+  el.querySelector('.t').textContent = `${Math.floor(secs / 60)}:${pad(secs % 60)}`;
 }
-setInterval(() => { if (rest) drawRest(); }, 500);
+setInterval(() => { if (rest) drawRest(); }, 250);
+
+// The screen stays on while a session is open, where the browser allows it. The browser lets go of this
+// whenever the app is left, so it is asked for again on coming back.
+let awake = null;
+function keepAwake() {
+  const s = active();
+  if (!s || life.leftOpen(s) || document.visibilityState !== 'visible') { awake?.then(lock => lock.release()).catch(() => {}); awake = null; return; }
+  if (awake || !navigator.wakeLock) return;
+  const mine = awake = navigator.wakeLock.request('screen');
+  const gone = () => { if (awake === mine) awake = null; };
+  mine.then(lock => lock.addEventListener('release', gone), gone);
+}
 
 // ---------- actions ----------
 
-function editWeek(fn) {
-  const w = life.weekRec(weekSel);
-  const rec = { id: weekSel, goals: w.goals.map(g => ({ t: String(g.t || ''), d: !!g.d })), spend: w.spend };
+// A sync can change the list before it is drawn again, so a goal is found by its wording too.
+const goalAt = (w, el) => (w.goals[el.dataset.i]?.t === el.dataset.t ? +el.dataset.i : w.goals.findIndex(g => g.t === el.dataset.t));
+function editWeek(fn, week = weekSel) {
+  const w = life.weekRec(week);
+  const rec = { id: week, goals: w.goals.map(g => ({ t: String(g.t || ''), d: !!g.d })), spend: w.spend };
   fn(rec);
   store.put('weeks', rec);
   render();
+}
+
+// ---------- notes at the foot of the screen ----------
+
+function note(kind, text, button, act, ms) {
+  const el = document.createElement('div');
+  el.className = 'note'; el.dataset.kind = kind;
+  el.innerHTML = `<span class="grow">${esc(text)}</span><button data-act="${act}">${button}</button>`;
+  $(`.note[data-kind="${kind}"]`)?.remove();
+  $('#notes').append(el);
+  $('#notes').classList.toggle('over', !!sheet); // above a sheet only when it is about something in it
+  if (!ms) return;
+  // It fades but still works for a moment, or a late tap on Undo would land on the × behind it.
+  setTimeout(() => el.classList.add('out'), ms);
+  setTimeout(() => el.remove(), ms + 800);
+}
+let undo = null;
+function offerUndo(text, fn) { undo = fn; note('undo', text, 'Undo', 'undo', 6000); }
+function removeOne(coll, el, text) {
+  const old = store.state[coll][el.dataset.id];
+  if (!old || old.del) { render(); return; }
+  store.remove(coll, old.id);
+  offerUndo(text, () => store.put(coll, { ...old }));
+  if (sheet) renderSheet();
+  render();
+}
+let warned = false;
+function checkRoom() {
+  if (!store.saveFailed() || warned) return;
+  warned = true;
+  note('full', 'This device’s storage is full, so new changes are not being saved on it. Free up some space, then carry on.', 'OK', 'note-ok');
 }
 
 // What the finish screen says about a session that has just been saved.
@@ -686,6 +804,12 @@ function winFor(s, before, questWon) {
 }
 
 const actions = {
+  undo() {
+    const fn = undo;
+    undo = null; $('.note[data-kind="undo"]')?.remove();
+    if (fn) { fn(); if (sheet) renderSheet(); render(); }
+  },
+  'note-ok'(el) { el.closest('.note').remove(); },
   'day-tick'(el) {
     if (planDate > today()) return;
     const prev = store.state.days[planDate];
@@ -702,30 +826,38 @@ const actions = {
   'goal-add'() {
     const text = $('#goal-text')?.value.trim();
     if (!text || life.weekRec(weekSel).goals.length >= life.MAX_GOALS) return;
+    clearTyped('#goal-text');
     editWeek(w => w.goals.push({ t: text, d: false }));
   },
   'goal-tick'(el) {
     if (weekSel > life.mondayOf(today())) return; // a week that has not started cannot score
-    editWeek(w => { const g = w.goals[+el.dataset.i]; if (g) g.d = !g.d; });
+    editWeek(w => { const g = w.goals[goalAt(w, el)]; if (g) g.d = !g.d; });
   },
-  'goal-del'(el) { editWeek(w => w.goals.splice(+el.dataset.i, 1)); },
+  'goal-del'(el) {
+    const week = weekSel;
+    editWeek(w => {
+      const i = goalAt(w, el), [gone] = i < 0 ? [] : w.goals.splice(i, 1);
+      if (gone) offerUndo('Goal removed', () => editWeek(now => now.goals.splice(i, 0, gone), week));
+    });
+  },
   'spend-add'() {
     const raw = $('#spend').value.replace(/[£\s]/g, ''), v = toNum(raw);
     if (raw && (v == null || v < 0)) { $('#spend').focus(); return; }
-    $('#spend').blur();
+    $('#spend').blur(); clearTyped('#spend');
     editWeek(w => { w.spend = raw ? Math.round(v * 100) / 100 : null; });
   },
   'admin-add'() {
     const text = $('#admin-text').value.trim();
     if (!text) { $('#admin-text').focus(); return; }
     store.put('admin', { id: store.uid(), text, due: $('#admin-due').value || '', done: false });
+    clearTyped('#admin-text', '#admin-due');
     render();
   },
   'admin-tick'(el) {
     const a = store.state.admin[el.dataset.id];
     if (a && !a.del) { store.put('admin', { ...a, done: !a.done }); render(); }
   },
-  'admin-del'(el) { if (confirm('Remove this deadline?')) { store.remove('admin', el.dataset.id); render(); } },
+  'admin-del'(el) { removeOne('admin', el, 'Deadline removed'); },
   'off-add'() {
     const from = $('#off-from').value, to = $('#off-to').value;
     const rec = life.holidayRec(store.uid(), $('#off-text').value, from, to), clash = rec ? life.holidayClash(rec) : [];
@@ -738,9 +870,10 @@ const actions = {
       return;
     }
     store.put('admin', rec);
+    clearTyped('#off-text', '#off-from', '#off-to');
     render();
   },
-  'off-del'(el) { if (confirm('Remove this time off?')) { store.remove('admin', el.dataset.id); render(); } },
+  'off-del'(el) { removeOne('admin', el, 'Time off removed'); },
   'off-all'() { offAll = !offAll; render(); },
 
   'go-train'() { location.hash = '#train'; },
@@ -769,10 +902,10 @@ const actions = {
     set.done = !set.done;
     store.put('sessions', s);
     if (set.done) {
-      try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch { /* no audio */ }
-      if (ex.rest) startRest(ex.rest, `Rest after ${ex.name.toLowerCase()}`);
-      else { rest = null; drawRest(); }
+      readySound();
+      setRest(ex.rest ? { end: Date.now() + ex.rest * 1000, label: ex.name.split(',')[0], rung: false } : null);
     }
+    el.focus(); // off the reps box, which puts the keyboard away so the timer can be seen
     render();
   },
   finish() {
@@ -787,7 +920,7 @@ const actions = {
     life.refresh();
     sheet = { win: winFor(s, before, !questBefore && life.quest(week).won) };
     planDate = today();
-    rest = null; drawRest();
+    setRest(null);
     location.hash = '#today';
     renderSheet();
   },
@@ -795,13 +928,13 @@ const actions = {
     const s = active(); if (!s) return;
     if (!sure && !confirm('Discard this session? Nothing from it will be saved.')) return;
     store.remove('sessions', s.id);
-    rest = null; drawRest(); render();
+    setRest(null); render();
   },
-  'session-del'(el) { if (confirm('Delete this session from your history? Its points and its place in your streak go too.')) { store.remove('sessions', el.dataset.id); render(); } },
+  'session-del'(el) { removeOne('sessions', el, 'Session deleted, with its points'); },
   // Taken down to nothing, the rest is over. It was pressed by hand, so it does not beep.
-  'rest-cut'() { if (rest) { const now = Date.now(); rest.end = Math.max(now, rest.end - 15000); if (rest.end === now) rest.rung = true; drawRest(); } },
-  'rest-add'() { if (rest) { rest.end += 15000; drawRest(); } },
-  'rest-skip'() { rest = null; drawRest(); },
+  'rest-cut'() { if (rest) { const now = Date.now(); rest.end = Math.max(now, rest.end - 15000); if (rest.end === now) rest.rung = true; setRest(rest); } },
+  'rest-add'() { if (rest) { rest.end += 15000; setRest(rest); } },
+  'rest-skip'() { setRest(null); },
 
   'food-open'() {
     if (route() !== 'food') foodDate = today();
@@ -809,15 +942,15 @@ const actions = {
     renderSheet();
   },
   'nc-open'() {
-    const prev = store.state.food[`nc-${foodDate}`];
+    const date = foodDay(), prev = store.state.food[`nc-${date}`];
     const live = prev && !prev.del ? prev : null;
-    sheet = { nc: true, kcal: live ? String(live.kcal) : '', protein: live ? String(live.protein) : '' };
+    sheet = { nc: true, date, kcal: live ? String(live.kcal) : '', protein: live ? String(live.protein) : '' };
     renderSheet();
   },
   'nc-save'() {
     const kcal = toNum(sheet.kcal), protein = toNum(sheet.protein || 0);
     if (kcal == null || protein == null) { alert('Enter the calorie total, and the protein as a number.'); return; }
-    store.put('food', { id: `nc-${foodDate}`, date: foodDate, name: 'Nutracheck day total', kcal: Math.round(kcal), protein: Math.round(protein * 10) / 10 });
+    store.put('food', { id: `nc-${sheet.date}`, date: sheet.date, name: 'Nutracheck day total', kcal: Math.round(kcal), protein: Math.round(protein * 10) / 10 });
     sheet = null; renderSheet(); render();
   },
   'sheet-close'() { sheet = null; renderSheet(); },
@@ -844,14 +977,14 @@ const actions = {
     const f = store.state[el.dataset.kind][el.dataset.id];
     if (f) { addFood(f.name, f.kcal, f.protein, false); render(); }
   },
-  'food-del'(el) { store.remove('food', el.dataset.id); render(); },
-  'fav-del'(el) { store.remove('favs', el.dataset.id); renderSheet(); render(); },
+  'food-del'(el) { removeOne('food', el, 'Food removed'); },
+  'fav-del'(el) { removeOne('favs', el, 'Favourite removed'); },
   'food-day'(el) {
     const d = addDays(foodDate, +el.dataset.d);
     if (d <= today()) { foodDate = d; render(); }
   },
 
-  'body-save'() {
+  'body-save'(el) {
     const weight = toNum($('#b-weight').value), waist = toNum($('#b-waist').value), date = $('#b-date').value || today();
     if ((weight == null && $('#b-weight').value.trim()) || (waist == null && $('#b-waist').value.trim())) { alert('Enter the measurements as numbers.'); return; }
     if (weight == null && waist == null) { alert('Enter a weight, a waist measurement, or both.'); return; }
@@ -860,18 +993,21 @@ const actions = {
     const rec = { id: date, date, weight: prev && !prev.del ? prev.weight : null, waist: prev && !prev.del ? prev.waist : null };
     if (weight != null) rec.weight = weight;
     if (waist != null) rec.waist = waist;
-    store.put('body', rec); render();
+    store.put('body', rec);
+    clearTyped('#b-weight', '#b-waist', '#b-date'); el.focus(); // off the box, which puts the keyboard away
+    render();
   },
-  'weight-quick'() {
+  'weight-quick'(el) {
     const input = $('#w-quick');
     const weight = toNum(input.value);
     if (weight == null || weight <= 0) { input.focus(); return; }
     const date = today();
     const prev = store.state.body[date];
     store.put('body', { id: date, date, weight, waist: prev && !prev.del ? prev.waist : null });
+    clearTyped('#w-quick'); el.focus();
     render();
   },
-  'body-del'(el) { if (confirm('Delete this measurement?')) { store.remove('body', el.dataset.id); render(); } },
+  'body-del'(el) { removeOne('body', el, 'Measurement deleted'); },
 
   'protein-auto'() {
     const g = store.state.settings.goalWeight;
@@ -882,6 +1018,7 @@ const actions = {
     const token = $('#sync-token').value.trim();
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !token) { alert('Enter the repo as username/repo-name, and a token.'); return; }
     sync.setSyncCfg({ repo, token });
+    clearTyped('#sync-repo', '#sync-token');
     try { await sync.syncNow(); } catch { /* shown in status */ }
     render();
   },
@@ -897,13 +1034,31 @@ const actions = {
 
 // ---------- events ----------
 
+// The second tap of a double tap is dropped where it would do harm: logging the same food again, or
+// deleting the next thing on the list, which has just moved up under the finger.
+const ONCE = /^(food-add|food-add-product|food-again|nc-save|start)$|-del$/;
+let lastTap = { act: '', what: '', at: -1e3 };
+function doubleTap({ dataset: { act, t = '' } }) {
+  if (!ONCE.test(act)) return false;
+  const now = performance.now(), gap = now - lastTap.at; // unlike the clock, this never goes back
+  if (act === lastTap.act && (gap < 500 || (gap < 1000 && t === lastTap.what && !act.endsWith('-del')))) return true;
+  lastTap = { act, what: t, at: now };
+  return false;
+}
+
 document.addEventListener('click', e => {
+  if (rest) readySound();
+  // The second tap on a button that opened or closed a sheet lands on whatever is there now.
+  if (performance.now() - moved < 400) { e.preventDefault(); return; }
   if (e.target.id === 'sheet') { sheet = null; renderSheet(); return; }
   // The Today tab always means today, even after browsing to another day.
   if (e.target.closest('#tabs a[data-tab="today"]') && planDate !== today()) { planDate = today(); if (route() === 'today') render(); }
   const el = e.target.closest('[data-act]');
-  if (el && actions[el.dataset.act]) actions[el.dataset.act](el);
+  if (el && actions[el.dataset.act] && !doubleTap(el)) actions[el.dataset.act](el);
 });
+addEventListener('pointerdown', () => { pressed = true; }, true);
+for (const type of ['pointerup', 'pointercancel']) addEventListener(type, () => { pressed = false; catchUp(); }, true);
+for (const type of ['focusout', 'click']) addEventListener(type, catchUp);
 
 document.addEventListener('submit', e => {
   e.preventDefault();
@@ -927,27 +1082,34 @@ document.addEventListener('input', e => {
   }
 });
 
+// A saved box is no longer half-typed. When the next one is already in use the page waits for it.
+function boxSaved(el) {
+  el.defaultValue = el.value;
+  setTimeout(() => { if (document.activeElement === el) render(); else redraw(); }, 0);
+}
+const refuse = (el, why) => { alert(why); el.value = el.defaultValue; };
+
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.dataset.set) {
     const v = toNum(el.value), [lo, hi, what] = LIMITS[el.dataset.set] || [];
-    if (v == null && el.value.trim()) { alert('That is not a number.'); render(); return; }
-    if (what && v != null && (v < lo || v > hi)) { alert(`${what} should be between ${lo} and ${hi}.`); render(); return; }
-    store.setSettings({ [el.dataset.set]: v == null ? null : v });
-    render();
+    if (v == null && el.value.trim()) { refuse(el, 'That is not a number.'); return; }
+    if (what && v != null && (v < lo || v > hi)) { refuse(el, `${what} should be between ${lo} and ${hi}.`); return; }
+    store.setSettings({ [el.dataset.set]: v });
+    boxSaved(el);
   } else if (el.dataset.pick) {
     store.setSettings({ [el.dataset.pick]: el.value });
     render();
   } else if (el.dataset.text) {
     store.setSettings({ [el.dataset.text]: el.value.trim() });
-    render();
+    boxSaved(el);
   } else if (el.dataset.lw) {
     const lastWeights = { ...store.state.settings.lastWeights };
     const v = toNum(el.value);
-    if (v == null && el.value.trim()) { alert('That is not a number.'); render(); return; }
+    if (v == null && el.value.trim()) { refuse(el, 'That is not a number.'); return; }
     if (v == null) delete lastWeights[el.dataset.lw]; else lastWeights[el.dataset.lw] = v;
     store.setSettings({ lastWeights });
-    render();
+    boxSaved(el);
   } else if (el.dataset.review) {
     const reviews = { ...(store.state.settings.reviews || {}) };
     const arr = [...(reviews[el.dataset.review] || [])];
@@ -962,18 +1124,36 @@ document.addEventListener('change', e => {
   }
 });
 
-window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+window.addEventListener('hashchange', () => {
+  if (route() !== 'food') foodDate = today(); // a day chosen there is only for that visit
+  render(); window.scrollTo(0, 0);
+});
 sync.onSync(() => {
   const el = $('#sync-stat');
   if (el) el.innerHTML = syncText();
   // A new `state` means something arrived from another device.
-  if (store.state !== drawn && !sheet && !document.activeElement?.matches('input, select')) render();
+  if (store.state !== drawn) redraw();
+  checkRoom();
+});
+store.onSave(checkRoom);
+// The app open twice on one device: take in what the other one saved.
+window.addEventListener('storage', e => {
+  const text = e.key === 'fit.v1' && localStorage.getItem(e.key);
+  if (text) { store.replace(JSON.parse(text)); redraw(); }
 });
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && !sheet && !document.activeElement?.matches('input, select')) render();
+  pressed = false;
+  keepAwake();
+  if (document.visibilityState !== 'visible') return;
+  if (rest) drawRest();
+  if (today() !== lastToday) { if (!sheet) foodDate = today(); redraw(); }
 });
+setInterval(() => { keepAwake(); if (today() !== lastToday) redraw(); }, 60000); // left on screen for hours, or past midnight
 
 life.seed();
 render();
+checkRoom();
+try { rest = active() && JSON.parse(localStorage.getItem(REST)); } catch { /* storage unavailable */ }
+if (rest) { rest.rung = rest.end <= Date.now(); drawRest(); }
 sync.syncNow().catch(() => {});
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
