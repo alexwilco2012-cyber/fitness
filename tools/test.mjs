@@ -1,5 +1,7 @@
 // Checks the stages, streak, shields, ranks and points, then the syncing: node tools/test.mjs
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 
 const mem = new Map();
 globalThis.localStorage = { getItem: k => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)) };
@@ -373,6 +375,18 @@ test('the walk streak has no upper limit', () => {
   at('2028-02-29'); assert.equal(life.walkStreak(), 436);
   delete store.state.days['2028-02-29']; at('2028-02-29'); assert.equal(life.walkStreak(), 435);
   delete store.state.days['2028-02-20']; at('2028-02-29'); assert.equal(life.walkStreak(), 8);
+});
+test('the saved set holds every file the page uses, and sw.js was changed along with them', () => {
+  const read = f => fs.readFileSync(new URL(`../${f}`, import.meta.url)), text = f => read(f).toString().replace(/\r\n/g, '\n');
+  const sw = text('sw.js'), page = text('index.html');
+  const shell = eval(sw.match(/const SHELL = (\[.*?\]);/s)[1]).filter(f => f !== './'), scripts = fs.readdirSync(new URL('../js', import.meta.url)).map(f => `js/${f}`).sort();
+  assert.deepEqual(shell.filter(f => f.startsWith('js/')).sort(), scripts);
+  assert.deepEqual([...page.matchAll(/modulepreload" href="([^"]+)/g)].map(m => m[1]).sort(), scripts);
+  for (const [, f] of page.matchAll(/(?:href|src)="([^#"]+)"/g)) assert.ok(shell.includes(f), f);
+  const sum = createHash('sha256');
+  for (const f of shell) sum.update(f.endsWith('.png') ? read(f) : text(f));
+  const stamp = sum.digest('hex').slice(0, 12);
+  assert.equal(sw.match(/const STAMP = '(.*?)'/)[1], stamp, `the app's files have changed. In sw.js raise the number in CACHE and set STAMP to '${stamp}'`);
 });
 console.log(`\n${passed} passed`);
 

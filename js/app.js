@@ -1150,10 +1150,44 @@ document.addEventListener('visibilitychange', () => {
 });
 setInterval(() => { keepAwake(); if (today() !== lastToday) redraw(); }, 60000); // left on screen for hours, or past midnight
 
+// ---------- new versions ----------
+// sw.js opens the app from a saved set of files and fetches a new version as a whole set in the background.
+// The page switches to it at a quiet moment: before anything has been touched since the app was opened or
+// came back, with nothing being typed and no rest being timed. Otherwise the next opening has it.
+let worker = null, looked = 0, touched = false, replaced = false;
+const HOUR = 36e5;
+function switchOver() {
+  if (touched || rest || inUse()) return;
+  if (replaced) location.reload(); else worker?.waiting?.postMessage('switch');
+}
+function lookForNew() {
+  if (!worker || Date.now() - looked < HOUR) return;
+  looked = Date.now();
+  worker.update().catch(() => {});
+}
+async function startWorker() {
+  const sw = navigator.serviceWorker;
+  let had = !!sw.controller; // the first one ever is not a new version
+  sw.addEventListener('controllerchange', () => { replaced = had; had = true; switchOver(); });
+  worker = await sw.register('sw.js', { updateViaCache: 'none' });
+  const watch = next => next?.addEventListener('statechange', () => { if (next.state === 'installed') switchOver(); });
+  watch(worker.installing);
+  worker.addEventListener('updatefound', () => watch(worker.installing));
+  switchOver();
+  lookForNew();
+}
+for (const type of ['pointerdown', 'keydown', 'wheel', 'touchmove']) addEventListener(type, () => { touched = true; }, { capture: true, passive: true });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  touched = false;
+  switchOver();
+  lookForNew();
+});
+
 life.seed();
 render();
 checkRoom();
 try { rest = active() && JSON.parse(localStorage.getItem(REST)); } catch { /* storage unavailable */ }
 if (rest) { rest.rung = rest.end <= Date.now(); drawRest(); }
 sync.syncNow().catch(() => {});
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) startWorker().catch(() => {});
