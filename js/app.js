@@ -1,6 +1,7 @@
 import { START, WEEKS, SESSIONS, STAGES, RANKS, ALL_EXERCISES, START_LIFTS, REVIEW_DATES, REVIEW_QUESTIONS, GUIDE, sessionAt, findExercise } from './programme.js';
 import { FORM } from './form.js';
 import * as store from './store.js';
+import * as sync from './sync.js';
 import * as life from './life.js';
 import { pad, parse, today, addDays, daysBetween, toNum } from './util.js';
 
@@ -65,6 +66,7 @@ let liftSel = 'smithsquat';
 let sheet = null;
 let rest = null;
 let audio = null;
+let drawn = null; // the data the page was last drawn from
 
 const route = () => {
   const r = location.hash.slice(1);
@@ -81,6 +83,7 @@ function render() {
     lastToday = t;
   }
   life.refresh();
+  drawn = store.state;
   $('#view').innerHTML = views[r]();
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === r));
 }
@@ -455,7 +458,7 @@ const views = {
 
   settings() {
     const s = store.state.settings;
-    const cfg = store.syncCfg();
+    const cfg = sync.syncCfg();
     const rows = START_LIFTS.map(id => {
       const ex = findExercise(id);
       const lw = s.lastWeights[id];
@@ -530,9 +533,9 @@ function trainActive(s) {
 }
 
 function syncText() {
-  const cfg = store.syncCfg();
+  const cfg = sync.syncCfg();
   if (!cfg.token || !cfg.repo) return '<span class="muted">Sync is off.</span>';
-  const st = store.syncStatus();
+  const st = sync.syncStatus();
   if (st.state === 'syncing') return '<span class="muted">Syncing…</span>';
   if (st.state === 'error') return `<span class="status-bad">Sync failed: ${esc(st.msg)}</span>`;
   if (st.state === 'ok') return `<span class="status-ok">Synced at ${new Date(st.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span>`;
@@ -878,11 +881,11 @@ const actions = {
     const repo = $('#sync-repo').value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/$/, '');
     const token = $('#sync-token').value.trim();
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !token) { alert('Enter the repo as username/repo-name, and a token.'); return; }
-    store.setSyncCfg({ repo, token });
-    try { await store.syncNow(); } catch { /* shown in status */ }
+    sync.setSyncCfg({ repo, token });
+    try { await sync.syncNow(); } catch { /* shown in status */ }
     render();
   },
-  'sync-off'() { if (confirm('Turn sync off on this device? Your data stays here and in the repo.')) { store.setSyncCfg({ repo: '', token: '' }); render(); } },
+  'sync-off'() { if (confirm('Turn sync off on this device? Your data stays here and in the repo.')) { sync.setSyncCfg({ repo: '', token: '' }); render(); } },
   export() {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([store.exportData()], { type: 'application/json' }));
@@ -960,19 +963,17 @@ document.addEventListener('change', e => {
 });
 
 window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
-store.onSync(st => {
+sync.onSync(() => {
   const el = $('#sync-stat');
   if (el) el.innerHTML = syncText();
-  if (st.state === 'ok' && !sheet && !document.activeElement?.matches('input, select')) render();
+  // A new `state` means something arrived from another device.
+  if (store.state !== drawn && !sheet && !document.activeElement?.matches('input, select')) render();
 });
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') {
-    store.syncNow().catch(() => {});
-    if (!sheet && !document.activeElement?.matches('input, select')) render();
-  }
+  if (document.visibilityState === 'visible' && !sheet && !document.activeElement?.matches('input, select')) render();
 });
 
 life.seed();
 render();
-store.syncNow().catch(() => {});
+sync.syncNow().catch(() => {});
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

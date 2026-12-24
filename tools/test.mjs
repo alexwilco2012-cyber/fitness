@@ -1,4 +1,4 @@
-// Checks the stages, streak, shields, ranks and points: node tools/test.mjs
+// Checks the stages, streak, shields, ranks and points, then the syncing: node tools/test.mjs
 import assert from 'node:assert/strict';
 
 const mem = new Map();
@@ -375,3 +375,6 @@ test('the walk streak has no upper limit', () => {
   delete store.state.days['2028-02-20']; at('2028-02-29'); assert.equal(life.walkStreak(), 8);
 });
 console.log(`\n${passed} passed`);
+
+globalThis.Date = RealDate;
+await import('./sync.test.mjs');

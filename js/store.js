@@ -5,7 +5,6 @@
 import { today, addDays } from './util.js';
 
 const KEY = 'fit.v1';
-const CFG = 'fit.sync';
 const COLLECTIONS = ['sessions', 'food', 'favs', 'body', 'days', 'weeks', 'admin'];
 
 const blank = () => ({
@@ -36,9 +35,16 @@ export let state = normalise(read(KEY));
 
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
+const listeners = new Set();
+export const onSave = fn => listeners.add(fn); // called after every change saved here
 export function save() {
   write(KEY, state);
-  queueSync();
+  listeners.forEach(fn => fn());
+}
+// Puts a joined copy in place. It is not a change made here, so nobody is told.
+export function replace(data) {
+  state = normalise(data);
+  write(KEY, state);
 }
 export function put(coll, rec) {
   rec.t = Date.now();
@@ -107,100 +113,4 @@ export function importData(text) {
   if (!data || typeof data !== 'object' || !data.settings) throw new Error('Not a backup file from this app');
   state = merge(state, data);
   save();
-}
-
-// ---------- GitHub sync ----------
-
-export const syncCfg = () => read(CFG) || { repo: '', token: '' };
-export function setSyncCfg(cfg) { write(CFG, cfg); }
-
-let status = { state: 'idle', msg: '', at: null };
-const listeners = new Set();
-export const syncStatus = () => status;
-export const onSync = fn => listeners.add(fn);
-function setStatus(s, msg = '') {
-  status = { state: s, msg, at: s === 'ok' ? Date.now() : status.at };
-  listeners.forEach(fn => fn(status));
-}
-
-const toB64 = text => {
-  const bytes = new TextEncoder().encode(text);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-};
-const fromB64 = b64 => new TextDecoder().decode(Uint8Array.from(atob(b64.replace(/\s/g, '')), c => c.charCodeAt(0)));
-
-let timer = null;
-let running = false;
-function queueSync() {
-  const cfg = syncCfg();
-  if (!cfg.repo || !cfg.token) return;
-  clearTimeout(timer);
-  timer = setTimeout(() => syncNow().catch(() => {}), 4000);
-}
-
-// Works out which of the usual setup mistakes caused a refusal.
-async function diagnose(cfg, headers) {
-  try {
-    const who = await fetch('https://api.github.com/user', { headers, cache: 'no-store' });
-    if (who.status === 401) return 'GitHub does not recognise this token. It may be cut short or expired. Make a new one and paste all of it.';
-    const repo = await fetch(`https://api.github.com/repos/${cfg.repo}`, { headers, cache: 'no-store' });
-    if (repo.status === 404) return `The token works but cannot see ${cfg.repo}. Check the repo name, and that this repo was the one selected when the token was made.`;
-    if (repo.ok) return 'The token can see the repo but cannot save to it. Edit the token on GitHub and set Contents to "Read and write".';
-    return `GitHub returned ${repo.status}`;
-  } catch {
-    return 'GitHub refused the token';
-  }
-}
-
-export async function syncNow(attempt = 0) {
-  const cfg = syncCfg();
-  if (!cfg.repo || !cfg.token) { setStatus('idle'); return false; }
-  if (running && attempt === 0) return false;
-  running = true;
-  setStatus('syncing');
-  const url = `https://api.github.com/repos/${cfg.repo}/contents/data.json`;
-  const headers = {
-    Authorization: `Bearer ${cfg.token}`,
-    Accept: 'application/vnd.github+json',
-    'X-GitHub-Api-Version': '2022-11-28',
-  };
-  try {
-    const res = await fetch(url, { headers, cache: 'no-store' });
-    let sha, remoteText = null;
-    if (res.status === 200) {
-      const body = await res.json();
-      sha = body.sha;
-      remoteText = fromB64(body.content || '');
-    } else if (res.status === 401 || res.status === 403) {
-      throw new Error(await diagnose(cfg, headers));
-    } else if (res.status !== 404) {
-      throw new Error(`GitHub returned ${res.status}`);
-    }
-    let remote = null;
-    if (remoteText) { try { remote = JSON.parse(remoteText); } catch { remote = null; } }
-    if (remote) {
-      state = merge(state, remote);
-      write(KEY, state);
-    }
-    const text = JSON.stringify(state);
-    if (!remote || text !== JSON.stringify(normalise(remote))) {
-      const putRes = await fetch(url, {
-        method: 'PUT',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: `Update ${new Date().toISOString().slice(0, 16)}`, content: toB64(text), sha }),
-      });
-      if (putRes.status === 409 && attempt < 2) return await syncNow(attempt + 1);
-      if (putRes.status === 404 || putRes.status === 403 || putRes.status === 401) throw new Error(await diagnose(cfg, headers));
-      if (!putRes.ok) throw new Error(`GitHub returned ${putRes.status} when saving`);
-    }
-    setStatus('ok');
-    return true;
-  } catch (err) {
-    setStatus('error', err instanceof TypeError ? 'No connection' : err.message);
-    throw err;
-  } finally {
-    if (attempt === 0) running = false;
-  }
 }
