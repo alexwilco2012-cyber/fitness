@@ -478,7 +478,7 @@ const views = {
       return sets.length ? { x: s.date, y: Math.max(...sets.map(x => x.w)) } : null;
     }).filter(Boolean);
     const nowWeek = life.weekOf(today());
-    const weeks = life.weeksSoFar(WEEKS).map(m => {
+    const weeks = life.planWeeks().map(m => {
       const slots = life.weekSlots(m).map(d => life.slotSession(d)), w = life.weekOf(m);
       const n = slots.filter(Boolean).length;
       return `<div class="w${w === nowWeek ? ' now' : ''}">${slots.map((_, j) => `<div class="c${slots.length - j <= n ? ' done' : ''}"></div>`).join('')}<div class="lbl">${w}</div></div>`;
@@ -497,7 +497,7 @@ const views = {
       <div class="card"><h3>Heaviest set per session, kg</h3>
         <select id="lift-sel" aria-label="Lift">${tracked.map(e => `<option value="${e.id}" ${e.id === liftSel ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>
         ${lineChart(liftPts, 'kg')}</div>
-      <div class="card"><h3>Sessions by week</h3>${weeks ? `<div class="weeks">${weeks}</div>` : `<p class="muted small">Starts ${startDay()}.</p>`}</div>
+      <div class="card"><h3>Sessions by week</h3><div class="weeks">${weeks}</div></div>
       ${reviewCards}
       ${entries.length ? `<div class="card"><h3>Measurements</h3>${entries.slice().reverse().slice(0, 20).map(b => `<div class="item"><div class="grow"><div class="name">${fmt(b.date, { weekday: 'short', day: 'numeric', month: 'short' })}</div></div>
         <div class="val">${b.weight ? `${show(b.weight)} kg` : ''}${b.weight && b.waist ? ' · ' : ''}${b.waist ? `${show(b.waist)} cm` : ''}</div>
@@ -737,6 +737,7 @@ setInterval(() => { if (rest) drawRest(); }, 250);
 // whenever the app is left, so it is asked for again on coming back.
 let awake = null;
 function keepAwake() {
+  if (window.top !== window) return; // shown inside a PC page, a session on the phone would keep the PC's screen on
   const s = active();
   if (!s || life.leftOpen(s) || document.visibilityState !== 'visible') { awake?.then(lock => lock.release()).catch(() => {}); awake = null; return; }
   if (awake || !navigator.wakeLock) return;

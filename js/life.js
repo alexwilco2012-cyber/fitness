@@ -2,7 +2,7 @@
 // Gym and protein tick themselves from the training and food logs and cannot be ticked by hand
 // (`locked`); the rest are ticked by hand.
 
-import { SETUP, START, STAGES, SESSIONS, RANKS } from './programme.js';
+import { SETUP, START, WEEKS, STAGES, SESSIONS, RANKS } from './programme.js';
 import * as store from './store.js';
 import { iso, parse, today, addDays, daysBetween } from './util.js';
 
@@ -34,12 +34,11 @@ export const gymSlot = s => s >= START && STAGES[stageAt(s)].days.includes(dow(s
 export const weekSlots = monday => weekDays(monday).filter(gymSlot);
 export const slotSession = slot => fills[slot] || null;
 export const weekOf = date => Math.floor(daysBetween(START, date) / 7) + 1;
-// The Mondays of the weeks that have begun, oldest first, `max` at most. The plan can run past its 12
-// weeks, because a stage can repeat.
-export function weeksSoFar(max) {
-  const out = [];
-  for (let m = START, t = today(); m <= t; m = addDays(m, 7)) out.push(m);
-  return out.slice(-max);
+// The Mondays of all 12 weeks of the plan, or of the latest 12 once it runs past them, because a stage
+// can repeat.
+export function planWeeks() {
+  const last = Math.max(WEEKS, weekOf(today()));
+  return Array.from({ length: WEEKS }, (_, i) => addDays(START, (last - WEEKS + i) * 7));
 }
 
 // A session's length in whole minutes, or null when it was left open.

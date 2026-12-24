@@ -356,13 +356,14 @@ test('a session left open has no length', () => {
   const s = mins => ({ start: 1e12, end: 1e12 + mins * 6e4 });
   assert.deepEqual([s(0.2), s(27.4), s(240), s(241), s(2875), { start: 1e12, end: null }].map(life.sessionMins), [1, 27, 240, null, null, null]);
 });
-test('the week count goes past 12, and only weeks that have begun are listed, the latest 12', () => {
-  at('2026-12-20'); assert.deepEqual([life.weekOf('2026-12-20'), life.weeksSoFar(12)], [0, []]);
-  at('2026-12-27'); assert.deepEqual([life.weekOf('2026-12-27'), life.weeksSoFar(12)], [1, ['2026-12-21']]);
-  at('2027-04-05'); // week 16, after the clocks change
-  assert.equal(life.weekOf('2027-04-05'), 16);
-  const weeks = life.weeksSoFar(12);
-  assert.deepEqual([weeks.length, weeks[0], weeks[11], life.weekOf(weeks[0])], [12, '2027-01-18', '2027-04-05', 5]);
+test('sessions by week: all 12 weeks of the plan, then the latest 12 once it runs past them', () => {
+  const shown = day => { at(day); const w = life.planWeeks(); return [life.weekOf(day), w.length, w[0], w[11]]; };
+  assert.deepEqual(shown('2026-12-20'), [0, 12, '2026-12-21', '2027-03-08']); // the day before it starts
+  assert.deepEqual(shown('2026-12-27'), [1, 12, '2026-12-21', '2027-03-08']);
+  assert.deepEqual(shown('2027-03-14'), [12, 12, '2026-12-21', '2027-03-08']);
+  assert.deepEqual(shown('2027-03-15'), [13, 12, '2026-12-28', '2027-03-15']);
+  assert.deepEqual(shown('2027-05-05'), [20, 12, '2027-02-15', '2027-05-03']); // after the clocks change
+  assert.ok(life.planWeeks().every(m => life.weekSlots(m).length)); // weeks to come have boxes to fill
 });
 test('a booked day off does not mention work in the walk’s note', () => {
   store.put('admin', life.holidayRec('h', '', '2027-04-07', '2027-04-09'));
