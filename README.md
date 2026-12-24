@@ -15,7 +15,11 @@ One phone-first app for the day: the daily plan with points and streaks, weekly 
 
 ## Where the data lives
 
-Everything is saved on the device. Optional sync writes it to `data.json` in a private GitHub repo, using a fine-grained token that can only touch that one repo. Set it up under More → Sync.
+Everything is saved on the device. Optional sync keeps a copy in `data.json` in a private GitHub repo, using a fine-grained token that can only touch that one repo. Set it up under More → Sync.
+
+- It syncs when the app opens, comes back or gets a signal, three seconds after a change, and when the app is left.
+- It reads the repo's copy first, joins it with this device's changes field by field, and uploads only when something differs. If both devices changed the same thing, the newer change wins.
+- A copy it cannot read is never saved over. Parts of the file it does not know are kept as they are.
 
 ## Try it on this computer
 
@@ -25,13 +29,21 @@ node tools/serve.js
 
 Then open http://localhost:4173.
 
+## After changing a file
+
+Run `node tools/test.mjs`. If a file the page uses has changed, it says so and gives the new `STAMP`: put that in `sw.js` and raise the number in `CACHE`. The app opens from a saved set of files, on this computer too, so without this nobody sees the change. The new version is then fetched as a whole set in the background, and the page switches to it at a quiet moment or the next time it opens.
+
 ## Files
 
 - `index.html`, `styles.css`: the page and its look
 - `js/programme.js`: the programme itself (edit this to change exercises, sets, stages, ranks or dates)
 - `js/app.js`: the screens
 - `js/life.js`: the daily plan, point values, stages, streak, shields and weekly scoring (edit this to change the routine)
-- `tools/test.mjs`: checks the scoring rules. Run `node tools/test.mjs` after changing either file above
-- `js/util.js`: date helpers
-- `js/store.js`: saving, backup and GitHub sync
-- `sw.js`, `manifest.webmanifest`, `icons/`: home-screen install and offline use
+- `js/form.js`: the setup notes, steps and mistakes to watch for with each exercise
+- `js/util.js`: dates, and reading typed numbers
+- `js/store.js`: saving on the device, target history and backup
+- `js/sync.js`: when and how the device and the GitHub repo swap changes
+- `js/combine.js`: joins two copies of the data field by field
+- `sw.js`, `manifest.webmanifest`, `icons/`: home-screen install, instant opening and offline use
+- `tools/test.mjs`: checks the scoring, the target history, the food totals and the saved set of files, then runs `tools/sync.test.mjs`, which checks syncing against a stand-in for GitHub
+- `tools/serve.js`: the small server for trying the app on this computer
