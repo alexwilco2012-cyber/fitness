@@ -2,7 +2,7 @@
 // now (mine), and what GitHub has now (theirs). Keeping the newer of two whole records would let a tick
 // here wipe out a tick made on another device a minute earlier. Knowing the base shows who changed
 // what, so both are kept. The clocks only decide when both changed the very same thing: then the later counts.
-// The phone app and the PC dashboard use this same file.
+// The phone app and the PC dashboard use this same file. The end of it tells an old copy from a new one.
 
 // The same text whatever order the keys were added in, so two copies can be compared.
 export function canon(v) {
@@ -54,3 +54,12 @@ export function combine(base, mine, theirs) {
     }
   }
 }
+
+// ---------- old answers ----------
+// For a moment after a save, made here or elsewhere, GitHub can still answer with a copy from before it. Taken for
+// something new, that would undo what was changed since. So every save has a higher number than the last, `rev`, and each
+// device keeps the highest one it has seen, with when that first came: `seen`, { rev, at }. A copy with a lower number is
+// asked for again, and so is one without, which an older version of an app has saved. After two minutes it is taken all
+// the same. By then it is what GitHub really has, from an older version or put back by hand.
+export const isOld = (rev, seen) => (rev || 0) < (seen?.rev || 0) && Math.abs(Date.now() - seen.at) < 2 * 60000;
+export const highest = (rev, seen) => ((rev || 0) > (seen?.rev || 0) ? { rev, at: Date.now() } : seen || { rev: 0, at: 0 });

@@ -4,15 +4,14 @@
 // this device last looked is kept here too, as the base.
 
 import * as store from './store.js';
-import { canon, combine } from './combine.js';
+import { canon, combine, highest, isOld } from './combine.js';
 
 const CFG = 'fit.sync';
-const BASE = 'fit.base'; // { repo, data, rev, at, sent }: the last copy seen, and a save not yet known to have arrived
+const BASE = 'fit.base'; // { repo, data, seen, sent }: the last copy joined, the highest save number seen (combine.js), and a save not yet known to have arrived
 const WAIT = 3000; // from a change to sending it
 const LIMIT = 25000; // for any one request
 const TRIES = 3; // more goes when another device saves first
 const RETRY = 60000; // after a sync that failed with something to send
-const STALE = 2 * 60000; // for how long GitHub may still answer with an older copy
 
 const read = key => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
 const keep = (key, value) => localStorage.setItem(key, JSON.stringify(value));
@@ -46,8 +45,8 @@ function setStatus(s, msg = '') {
 // and joining again gives the same answer. The other way round, old figures here would look like new
 // changes and undo the other device's.
 let held = null; // the base when there is no room to keep it, good until the page closes
-function setBase(repo, data, rev, sent) {
-  held = { repo, data, rev, at: Date.now(), sent };
+function setBase(repo, data, seen, sent) {
+  held = { repo, data, seen, sent };
   if (store.saveFailed()) return makeRoom();
   try { keep(BASE, held); held = null; } catch { dropBase(); }
 }
@@ -61,11 +60,6 @@ function makeRoom() {
   dropBase();
   store.replace(store.state);
 }
-
-// For a moment after a save, made here or elsewhere, GitHub can still answer with the copy before it. Taken for something
-// new, that would undo what was changed since. So every save has a higher number than the last, `rev`, and a copy with a
-// lower one than has been seen is asked for again. Later on, a copy like that is one that was put back by hand.
-const isOld = (rev, seen) => !!rev && rev < seen?.rev && Date.now() - seen.at < STALE;
 
 // ---------- GitHub ----------
 
@@ -149,44 +143,45 @@ async function round(cfg, current) {
   for (let tries = 0; ; tries++) {
     const copy = await load(cfg);
     const past = held || read(BASE), known = past?.repo === cfg.repo ? past : null;
-    let theirs = null, last = known, behind = isOld(copy?.raw.rev, known);
+    let theirs = null, base = known?.data, seen = known?.seen, behind = !!copy && isOld(copy.raw.rev, seen);
     if (copy && !behind) {
       theirs = store.merge(copy.raw, {});
-      if (known?.sent && await arrived(cfg, known.sent, theirs)) last = known.sent;
-      behind = isOld(copy.raw.rev, last);
+      const sent = known?.sent;
+      if (sent && await arrived(cfg, sent, theirs)) { base = sent.data; seen = { rev: sent.rev, at: sent.at }; }
+      behind = isOld(copy.raw.rev, seen);
     }
     if (!current()) return null;
     let refused = behind;
     if (!behind) {
       // From here to the save nothing waits, so no change made on this device can fall in between.
-      const seen = theirs && copyOf(theirs);
+      const was = theirs && copyOf(theirs);
       let joined = copyOf(store.state);
       // Data here that has never had a setting saved is new or was lost, so it cannot have changed anything.
-      if (theirs && last?.data && joined.settings.t) combine(last.data, joined, theirs);
+      if (theirs && base && joined.settings.t) combine(base, joined, theirs);
       else if (theirs) joined = store.merge(joined, theirs);
       const all = canon(joined);
       // A copy goes in, or a change made here while the save is on its way would look like one GitHub already has.
       if (all !== canon(store.state)) store.replace(copyOf(joined));
-      const rev = Math.max(copy?.raw.rev || 0, last?.rev || 0);
-      if (theirs && all === canon(seen)) { setBase(cfg.repo, seen, rev); return all; }
+      seen = highest(copy?.raw.rev, seen);
+      if (theirs && all === canon(was)) { setBase(cfg.repo, was, seen); return all; }
 
-      const id = store.uid(), next = Math.max(rev + 1, Date.now());
-      setBase(cfg.repo, seen, rev, { id, data: joined, rev: next, at: Date.now() });
+      const id = store.uid(), rev = Math.max(seen.rev + 1, Date.now());
+      setBase(cfg.repo, was, seen, { id, data: joined, rev, at: Date.now() });
       // Anything a newer version saved that this one does not know is passed on untouched.
       const extra = Object.fromEntries(Object.entries(copy?.raw || {}).filter(([k]) => !Object.hasOwn(joined, k)));
       const res = await call(cfg, FILE(cfg), null, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: `Update ${new Date().toISOString().slice(0, 16)} ${id}`, content: toB64(JSON.stringify({ ...extra, ...joined, rev: next })), sha: copy?.sha }),
+        body: JSON.stringify({ message: `Update ${new Date().toISOString().slice(0, 16)} ${id}`, content: toB64(JSON.stringify({ ...extra, ...joined, rev })), sha: copy?.sha }),
       });
       if (res.ok) {
-        setBase(cfg.repo, joined, next);
+        setBase(cfg.repo, joined, highest(rev, seen));
         return all;
       }
-      if (res.code < 500) setBase(cfg.repo, seen, rev); // it did not arrive
+      if (res.code < 500) setBase(cfg.repo, was, seen); // it did not arrive
       refused = res.code === 409 || res.code === 422; // another device saved first
       if (!refused) throw new Told(await refusal(cfg, res, 'saving'));
     }
-    if (tries === TRIES) throw new Told('Another device was saving at the same time. Changes are kept here and sent later.');
+    if (tries === TRIES) throw Object.assign(new Told('Another device was saving at the same time. Changes are kept here and sent later.'), { behind });
     if (behind) await new Promise(go => { setTimeout(go, 1000); });
   }
 }
@@ -219,7 +214,7 @@ async function work() {
     } catch (err) {
       if (mine !== turn || again) continue; // asked for again meanwhile: the line may be back
       setStatus('error', err.message);
-      waiting ||= unsent(cfg);
+      waiting ||= err.behind || unsent(cfg); // when GitHub is behind there is something to fetch
       if (waiting && err.message.endsWith('sent later.')) { clearTimeout(timer); timer = setTimeout(quietly, RETRY); }
       throw err;
     }

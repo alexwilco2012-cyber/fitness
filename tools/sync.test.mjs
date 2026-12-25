@@ -262,18 +262,22 @@ await test('refused every time: three more goes, then it says so and keeps the c
 const answersWith = (hub, old, left = 1) => {
   hub.on = (what, answer, reply) => (what === 'GET' && left-- > 0 ? reply(200, JSON.stringify({ sha: old.sha, encoding: 'base64', content: b64(old.text) })) : answer());
 };
+// The copy saved over has a number, or none, as when an older version saved it.
+const NUMBERS = [{ rev: 1 }, {}];
 await test('GitHub answers with the copy before the last save: that copy is not taken for a change', async () => {
-  const { hub, a } = await pair({ rev: 1 }), old = { sha: hub.sha, text: hub.text };
-  a.tick('gymsetup'); await a.sync.syncNow();
-  answersWith(hub, old, 2);
-  const going = a.sync.syncNow(); await settle();
-  assert.deepEqual(a.done(), ['gymsetup', 'walk_am']);
-  await a.pass(1000); await a.pass(1000); await going;
-  assert.deepEqual(a.done(), ['gymsetup', 'walk_am']);
+  for (const first of NUMBERS) {
+    const { hub, a } = await pair(first), old = { sha: hub.sha, text: hub.text };
+    a.tick('gymsetup'); await a.sync.syncNow();
+    answersWith(hub, old, 2);
+    const going = a.sync.syncNow(); await settle();
+    assert.deepEqual(a.done(), ['gymsetup', 'walk_am']);
+    await a.pass(1000); await a.pass(1000); await going;
+    assert.deepEqual(a.done(), ['gymsetup', 'walk_am']);
+  }
 });
 await test('an answer from before the copy last seen is not taken for a change, whoever saved over it', async () => {
-  for (const who of ['the other device', 'this one', 'this one, before the page was closed', 'this one, unanswered', 'this one, unanswered and not seen since']) {
-    const { hub, b, ...one } = await pair({ rev: 1 }), old = { sha: hub.sha, text: hub.text };
+  for (const first of NUMBERS) for (const who of ['the other device', 'this one', 'this one, before the page was closed', 'this one, unanswered', 'this one, unanswered and not seen since']) {
+    const { hub, b, ...one } = await pair(first), old = { sha: hub.sha, text: hub.text };
     let { a } = one;
     if (who === 'the other device') { b.tick('gymsetup'); await b.sync.syncNow(); } else {
       a.tick('gymsetup');
@@ -289,20 +293,26 @@ await test('an answer from before the copy last seen is not taken for a change, 
     assert.deepEqual([a.done(), b.done()], [['walk_am'], ['walk_am']], who);
   }
 });
-await test('an old copy put back by hand is taken once GitHub has had time to catch up', async () => {
-  const { hub, a } = await pair({ rev: 1 }), old = { sha: hub.sha, text: hub.text };
-  a.tick('gymsetup'); await a.sync.syncNow();
-  Object.assign(hub, old);
-  const going = assert.rejects(a.sync.syncNow(), /sent later/); await settle(); await a.pass(5000); await going;
-  await a.pass(120000); await a.sync.syncNow();
-  assert.deepEqual([a.done(), hub.sha], [['walk_am'], old.sha]);
+await test('an old copy put back by hand is taken once GitHub has had time to catch up, and stays taken', async () => {
+  for (const first of NUMBERS) {
+    const { hub, a } = await pair(first), old = { sha: hub.sha, text: hub.text };
+    a.tick('gymsetup'); await a.sync.syncNow();
+    Object.assign(hub, old);
+    const going = assert.rejects(a.sync.syncNow(), /sent later/); await settle(); await a.pass(5000); await going;
+    assert.deepEqual(a.done(), ['gymsetup', 'walk_am']);
+    await a.pass(3 * 60000); // it looks again by itself
+    assert.deepEqual([a.done(), hub.sha, a.sync.syncStatus().state], [['walk_am'], old.sha, 'ok']);
+    for (let i = 0; i < 3; i++) { await a.pass(50000); await a.sync.syncNow(); }
+    assert.deepEqual([a.done(), hub.sha], [['walk_am'], old.sha]);
+  }
 });
-await test('every save has a higher number, whatever the clocks say, and a copy without one is taken', async () => {
+await test('every save has a higher number, whatever the clocks say, and a copy without one is taken two minutes later', async () => {
   const hub = github(start({ rev: 7 })), a = await device(hub), b = await device(hub, { at: '2027-01-15T17:00:00' }), numbers = [7];
   for (const d of [a, b, a, b]) { await d.sync.syncNow(); d.tick('gymsetup', !d.done().includes('gymsetup')); await d.sync.syncNow(); numbers.push(hub.data.rev); }
   assert.deepEqual(numbers, [...new Set(numbers)].sort((x, y) => x - y));
   const { rev, ...bare } = hub.data; bare.days[DAY] = { ...bare.days[DAY], done: { checkin: true }, t: 9e15 }; hub.set(bare);
-  await a.sync.syncNow(); assert.deepEqual(a.done(), ['checkin']);
+  const going = assert.rejects(a.sync.syncNow(), /sent later/); await settle(); await a.pass(5000); await going;
+  await a.pass(3 * 60000); assert.deepEqual(a.done(), ['checkin']);
   a.tick('read'); await a.sync.syncNow(); assert.ok(hub.data.rev > rev);
 });
 await test('a file over 1 MB is read in full, and saved', async () => {
