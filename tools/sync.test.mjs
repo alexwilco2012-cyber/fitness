@@ -217,6 +217,23 @@ await test('a change made during a sync is sent too, and "ok" waits for it', asy
   await a.pass(10000);
   assert.equal(hub.puts, 2, 'the wait that the change started is over');
 });
+await test('two devices start an empty repo at once: nothing here has been compared yet, so the newer record counts', async () => {
+  const hub = github(null), a = await device(hub), b = await device(hub);
+  for (const d of [a, b]) d.store.setSettings({ budget: 100 });
+  a.tick('gymsetup'); a.tick('checkin'); b.tick('gymsetup'); b.tick('checkin'); b.tick('checkin', false);
+  let once = true;
+  hub.on = async (what, answer) => { if (what === 'PUT' && once) { once = false; await b.sync.syncNow(); } return answer(); };
+  await a.sync.syncNow(); await b.sync.syncNow();
+  assert.deepEqual([a.done(), b.done()], [['gymsetup'], ['gymsetup']]);
+});
+await test('a change made while a save is on its way stays, when that save also brought something in', async () => {
+  const { hub, a, b } = await pair();
+  b.tick('bed'); await b.sync.syncNow();
+  let once = true;
+  hub.on = async (what, answer) => { const res = answer(); if (what === 'PUT' && once) { once = false; a.tick('checkin'); } return res; };
+  a.tick('gymsetup'); await a.sync.syncNow(); await b.sync.syncNow();
+  assert.deepEqual([a.done(), b.done()], [['bed', 'checkin', 'gymsetup', 'walk_am'], ['bed', 'checkin', 'gymsetup', 'walk_am']]);
+});
 await test('two goes at once share one sync, which looks again', async () => {
   const { hub, a } = await pair();
   await Promise.all([a.sync.syncNow(), a.sync.syncNow()]);
@@ -241,15 +258,52 @@ await test('refused every time: three more goes, then it says so and keeps the c
   hub.on = null; await a.sync.syncNow();
   assert.equal(hub.data.days[DAY].done.gymsetup, true);
 });
+// GitHub gives `old` for its next answer or so, and the true copy after that.
+const answersWith = (hub, old, left = 1) => {
+  hub.on = (what, answer, reply) => (what === 'GET' && left-- > 0 ? reply(200, JSON.stringify({ sha: old.sha, encoding: 'base64', content: b64(old.text) })) : answer());
+};
 await test('GitHub answers with the copy before the last save: that copy is not taken for a change', async () => {
-  const { hub, a } = await pair(), old = { sha: hub.sha, text: hub.text };
+  const { hub, a } = await pair({ rev: 1 }), old = { sha: hub.sha, text: hub.text };
   a.tick('gymsetup'); await a.sync.syncNow();
-  let stale = 2;
-  hub.on = (what, answer, reply) => (what === 'GET' && stale-- > 0 ? reply(200, JSON.stringify({ sha: old.sha, encoding: 'base64', content: b64(old.text) })) : answer());
+  answersWith(hub, old, 2);
   const going = a.sync.syncNow(); await settle();
   assert.deepEqual(a.done(), ['gymsetup', 'walk_am']);
   await a.pass(1000); await a.pass(1000); await going;
   assert.deepEqual(a.done(), ['gymsetup', 'walk_am']);
+});
+await test('an answer from before the copy last seen is not taken for a change, whoever saved over it', async () => {
+  for (const who of ['the other device', 'this one', 'this one, before the page was closed', 'this one, unanswered', 'this one, unanswered and not seen since']) {
+    const { hub, b, ...one } = await pair({ rev: 1 }), old = { sha: hub.sha, text: hub.text };
+    let { a } = one;
+    if (who === 'the other device') { b.tick('gymsetup'); await b.sync.syncNow(); } else {
+      a.tick('gymsetup');
+      if (who.includes('unanswered')) hub.on = (what, answer) => { const res = answer(); if (what === 'PUT') throw new Error('the line dropped'); return res; };
+      await a.sync.syncNow().catch(() => {}); hub.on = null;
+    }
+    if (!who.includes('not seen')) { await a.sync.syncNow(); assert.deepEqual(a.done(), ['gymsetup', 'walk_am'], who); }
+    if (who.includes('closed')) a = await a.reopen();
+    a.tick('gymsetup', false);
+    answersWith(hub, old);
+    const going = a.sync.syncNow(); await settle(); await a.pass(1000); await going;
+    await a.sync.syncNow(); await b.sync.syncNow();
+    assert.deepEqual([a.done(), b.done()], [['walk_am'], ['walk_am']], who);
+  }
+});
+await test('an old copy put back by hand is taken once GitHub has had time to catch up', async () => {
+  const { hub, a } = await pair({ rev: 1 }), old = { sha: hub.sha, text: hub.text };
+  a.tick('gymsetup'); await a.sync.syncNow();
+  Object.assign(hub, old);
+  const going = assert.rejects(a.sync.syncNow(), /sent later/); await settle(); await a.pass(5000); await going;
+  await a.pass(120000); await a.sync.syncNow();
+  assert.deepEqual([a.done(), hub.sha], [['walk_am'], old.sha]);
+});
+await test('every save has a higher number, whatever the clocks say, and a copy without one is taken', async () => {
+  const hub = github(start({ rev: 7 })), a = await device(hub), b = await device(hub, { at: '2027-01-15T17:00:00' }), numbers = [7];
+  for (const d of [a, b, a, b]) { await d.sync.syncNow(); d.tick('gymsetup', !d.done().includes('gymsetup')); await d.sync.syncNow(); numbers.push(hub.data.rev); }
+  assert.deepEqual(numbers, [...new Set(numbers)].sort((x, y) => x - y));
+  const { rev, ...bare } = hub.data; bare.days[DAY] = { ...bare.days[DAY], done: { checkin: true }, t: 9e15 }; hub.set(bare);
+  await a.sync.syncNow(); assert.deepEqual(a.done(), ['checkin']);
+  a.tick('read'); await a.sync.syncNow(); assert.ok(hub.data.rev > rev);
 });
 await test('a file over 1 MB is read in full, and saved', async () => {
   const food = {};
@@ -320,6 +374,14 @@ await test('a sync that failed with something to send goes again every minute un
   hub.on = (what, answer, reply) => reply(401, '{}');
   a.tick('checkin'); await a.pass(3100); assert.deepEqual([a.sync.syncStatus().state, a.timers.size], ['error', 0]);
 });
+await test('opened with something unsent and no connection: it goes by itself once there is one', async () => {
+  const { hub, a } = await pair();
+  a.tick('gymsetup'); const again = await a.reopen();
+  hub.on = async () => { throw new Error('offline'); };
+  await assert.rejects(again.sync.syncNow()); assert.equal(again.timers.size, 1);
+  hub.on = null; await again.pass(60000);
+  assert.deepEqual([again.sync.syncStatus().state, hub.data.days[DAY].done.gymsetup, again.timers.size], ['ok', true, 0]);
+});
 await test('when: 3 seconds after the last change, at once when hidden with something waiting, on coming back, and online', async () => {
   const { hub, a } = await pair();
   a.tick('gymsetup'); await a.pass(2000); a.tick('checkin'); await a.pass(2900);
@@ -375,6 +437,23 @@ await test('a save that arrived after the page closed is not sent again over a l
     // Known to have arrived: it was seen on the other device and taken off again. Never arrived: it still has to go.
     const done = landed ? ['checkin', 'walk_am'] : ['checkin', 'gymsetup', 'walk_am'];
     assert.deepEqual([b.done(), again.done()], [done, done]);
+  }
+});
+await test('while GitHub is too busy to say whether a save arrived, nothing is joined or sent', async () => {
+  for (const [code, text] of [[503, '{}'], [429, '{}'], [403, '{"message":"API rate limit exceeded"}'], [403, '{}']]) {
+    const { hub, a, b } = await pair(), busy = code !== 403 || text !== '{}';
+    a.tick('gymsetup');
+    hub.on = (what, answer) => { const res = answer(); if (what === 'PUT') throw new Error('the line dropped'); return res; };
+    await assert.rejects(a.sync.syncNow()); hub.on = null;
+    await b.sync.syncNow(); b.tick('gymsetup', false); await b.sync.syncNow();
+    a.tick('checkin');
+    hub.on = (what, answer, reply) => (what === 'COMMITS' ? reply(code, text) : answer());
+    // A token that may never look must not stop syncing for good.
+    if (!busy) { await a.sync.syncNow(); assert.equal(a.sync.syncStatus().state, 'ok'); continue; }
+    await assert.rejects(a.sync.syncNow(), /sent later/);
+    assert.deepEqual([a.done(), Object.keys(hub.data.days[DAY].done)], [['checkin', 'gymsetup', 'walk_am'], ['walk_am']]);
+    hub.on = null; await a.sync.syncNow(); await b.sync.syncNow();
+    assert.deepEqual([a.done(), b.done()], [['checkin', 'walk_am'], ['checkin', 'walk_am']], `answered ${code}`);
   }
 });
 await test('storage full: the base goes rather than get ahead of the data, and the change still reaches GitHub', async () => {

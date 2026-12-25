@@ -7,14 +7,16 @@ import * as store from './store.js';
 import { canon, combine } from './combine.js';
 
 const CFG = 'fit.sync';
-const BASE = 'fit.base'; // { repo, data, sent }: the last copy seen, and a save not yet known to have arrived
+const BASE = 'fit.base'; // { repo, data, rev, at, sent }: the last copy seen, and a save not yet known to have arrived
 const WAIT = 3000; // from a change to sending it
 const LIMIT = 25000; // for any one request
 const TRIES = 3; // more goes when another device saves first
 const RETRY = 60000; // after a sync that failed with something to send
+const STALE = 2 * 60000; // for how long GitHub may still answer with an older copy
 
 const read = key => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
 const keep = (key, value) => localStorage.setItem(key, JSON.stringify(value));
+const copyOf = value => JSON.parse(JSON.stringify(value));
 
 class Told extends Error {} // a message to show as it is
 const OFFLINE = 'No connection. Changes are kept here and sent later.';
@@ -44,8 +46,8 @@ function setStatus(s, msg = '') {
 // and joining again gives the same answer. The other way round, old figures here would look like new
 // changes and undo the other device's.
 let held = null; // the base when there is no room to keep it, good until the page closes
-function setBase(repo, data, sent) {
-  held = { repo, data, sent };
+function setBase(repo, data, rev, sent) {
+  held = { repo, data, rev, at: Date.now(), sent };
   if (store.saveFailed()) return makeRoom();
   try { keep(BASE, held); held = null; } catch { dropBase(); }
 }
@@ -59,6 +61,11 @@ function makeRoom() {
   dropBase();
   store.replace(store.state);
 }
+
+// For a moment after a save, made here or elsewhere, GitHub can still answer with the copy before it. Taken for something
+// new, that would undo what was changed since. So every save has a higher number than the last, `rev`, and a copy with a
+// lower one than has been seen is asked for again. Later on, a copy like that is one that was put back by hand.
+const isOld = (rev, seen) => !!rev && rev < seen?.rev && Date.now() - seen.at < STALE;
 
 // ---------- GitHub ----------
 
@@ -130,52 +137,52 @@ async function load(cfg) {
 async function arrived(cfg, sent, theirs) {
   if (canon(sent.data) === canon(theirs)) return true;
   const res = await call(cfg, `/repos/${cfg.repo}/commits?path=data.json&per_page=100`, json);
+  // Not knowing is a reason to wait. Only a token that may not look, which stays that way, is taken as no.
+  if (!res.ok && (res.busy || ![403, 404].includes(res.code))) throw new Told(await refusal(cfg, res, 'reading'));
   return res.ok && res.body.some(c => c.commit.message.endsWith(sent.id));
 }
 
 // ---------- syncing ----------
-
-const replaced = new Set(); // copies this device has already saved over
 
 // One round: read, join, and save if something differs. Gives what both sides now hold.
 async function round(cfg, current) {
   for (let tries = 0; ; tries++) {
     const copy = await load(cfg);
     const past = held || read(BASE), known = past?.repo === cfg.repo ? past : null;
-    // Just after a save GitHub can still answer with the copy before it. Saving to that is refused, so ask again.
-    const behind = copy && replaced.has(copy.sha);
-    let theirs = null, base = null;
+    let theirs = null, last = known, behind = isOld(copy?.raw.rev, known);
     if (copy && !behind) {
       theirs = store.merge(copy.raw, {});
-      base = known?.sent && await arrived(cfg, known.sent, theirs) ? known.sent.data : known?.data;
+      if (known?.sent && await arrived(cfg, known.sent, theirs)) last = known.sent;
+      behind = isOld(copy.raw.rev, last);
     }
     if (!current()) return null;
     let refused = behind;
     if (!behind) {
       // From here to the save nothing waits, so no change made on this device can fall in between.
-      const seen = theirs && JSON.parse(JSON.stringify(theirs));
-      let joined = JSON.parse(JSON.stringify(store.state));
+      const seen = theirs && copyOf(theirs);
+      let joined = copyOf(store.state);
       // Data here that has never had a setting saved is new or was lost, so it cannot have changed anything.
-      if (theirs && base && joined.settings.t) combine(base, joined, theirs);
+      if (theirs && last?.data && joined.settings.t) combine(last.data, joined, theirs);
       else if (theirs) joined = store.merge(joined, theirs);
       const all = canon(joined);
-      if (all !== canon(store.state)) store.replace(joined);
-      if (theirs && all === canon(seen)) { setBase(cfg.repo, seen); return all; }
+      // A copy goes in, or a change made here while the save is on its way would look like one GitHub already has.
+      if (all !== canon(store.state)) store.replace(copyOf(joined));
+      const rev = Math.max(copy?.raw.rev || 0, last?.rev || 0);
+      if (theirs && all === canon(seen)) { setBase(cfg.repo, seen, rev); return all; }
 
-      const id = store.uid();
-      setBase(cfg.repo, seen, { id, data: joined });
+      const id = store.uid(), next = Math.max(rev + 1, Date.now());
+      setBase(cfg.repo, seen, rev, { id, data: joined, rev: next, at: Date.now() });
       // Anything a newer version saved that this one does not know is passed on untouched.
       const extra = Object.fromEntries(Object.entries(copy?.raw || {}).filter(([k]) => !Object.hasOwn(joined, k)));
       const res = await call(cfg, FILE(cfg), null, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: `Update ${new Date().toISOString().slice(0, 16)} ${id}`, content: toB64(JSON.stringify({ ...extra, ...joined })), sha: copy?.sha }),
+        body: JSON.stringify({ message: `Update ${new Date().toISOString().slice(0, 16)} ${id}`, content: toB64(JSON.stringify({ ...extra, ...joined, rev: next })), sha: copy?.sha }),
       });
       if (res.ok) {
-        if (copy) replaced.add(copy.sha);
-        setBase(cfg.repo, joined);
+        setBase(cfg.repo, joined, next);
         return all;
       }
-      if (res.code < 500) setBase(cfg.repo, seen); // it did not arrive
+      if (res.code < 500) setBase(cfg.repo, seen, rev); // it did not arrive
       refused = res.code === 409 || res.code === 422; // another device saved first
       if (!refused) throw new Told(await refusal(cfg, res, 'saving'));
     }
@@ -185,6 +192,12 @@ async function round(cfg, current) {
 }
 
 let running = null, again = false, waiting = false, timer = null;
+
+// Whether something here may not be on GitHub, as when the page was closed before it could be sent.
+function unsent(cfg) {
+  const past = held || read(BASE);
+  return past?.repo !== cfg.repo || !!past.sent || canon(past.data) !== canon(store.state);
+}
 
 // Resolves true when everything has gone, and false when syncing is off. Fails with the reason, which
 // syncStatus() gives too.
@@ -206,6 +219,7 @@ async function work() {
     } catch (err) {
       if (mine !== turn || again) continue; // asked for again meanwhile: the line may be back
       setStatus('error', err.message);
+      waiting ||= unsent(cfg);
       if (waiting && err.message.endsWith('sent later.')) { clearTimeout(timer); timer = setTimeout(quietly, RETRY); }
       throw err;
     }
