@@ -3,7 +3,7 @@
 // it, so old and new files never mix. After changing any file in SHELL, raise the number in CACHE and set
 // STAMP to what `node tools/test.mjs` asks for. Until then nobody gets the change.
 const CACHE = 'fitness-v17';
-const STAMP = '07a4c37045f4';
+const STAMP = 'a17e76c730be';
 const SHELL = ['./', 'index.html', 'styles.css', 'js/app.js', 'js/sync.js', 'js/combine.js', 'js/store.js', 'js/life.js', 'js/programme.js', 'js/form.js', 'js/util.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-512.png'];
 
 // All or nothing, and past every cache on the way: `reload` skips the browser's, the address the host's.

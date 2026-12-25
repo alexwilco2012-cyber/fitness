@@ -36,7 +36,7 @@ function github(data) {
     get puts() { return hub.log.filter(x => x === 'PUT').length; },
     async fetch(url, { method = 'GET', body, headers = {} } = {}) {
       const path = url.replace('https://api.github.com', '');
-      const reply = (code, value) => ({ status: code, ok: code < 300, headers: { get: () => null }, json: async () => JSON.parse(value), arrayBuffer: async () => new Uint8Array(Buffer.from(value, 'utf8')).buffer });
+      const reply = (code, value) => ({ status: code, ok: code < 300, headers: { get: () => null }, json: async () => JSON.parse(value), text: async () => value, arrayBuffer: async () => new Uint8Array(Buffer.from(value, 'utf8')).buffer });
       const what = method === 'PUT' ? 'PUT' : path.includes('/commits') ? 'COMMITS' : path.includes('/git/blobs/') ? 'BLOB' : path.endsWith('/data.json') ? 'GET' : path;
       hub.log.push(what);
       const answer = () => {
@@ -142,6 +142,28 @@ await test('two different settings changed on two devices: both stay', async () 
   for (const s of [a.store.state.settings, b.store.state.settings, hub.data.settings]) {
     assert.deepEqual([s.budget, s.proteinMin, s.was], [80, 160, { proteinMin: [['2027-01-14', 150]] }]);
   }
+});
+await test('the same setting changed on two devices: the later change stays, whichever of them syncs last', async () => {
+  for (const [first, second] of [[0, 1], [1, 0]]) {
+    const { hub, a, b } = await pair(), both = [a, b];
+    await a.pass(1000); a.store.setSettings({ budget: 80 });
+    await b.pass(5000); b.store.setSettings({ budget: 60 });
+    a.timers.clear(); b.timers.clear();
+    await both[first].sync.syncNow(); await both[second].sync.syncNow(); await both[first].sync.syncNow();
+    assert.deepEqual([hub.data.settings.budget, a.store.state.settings.budget, b.store.state.settings.budget], [60, 60, 60]);
+  }
+});
+await test('a weight on one device and a waist on another for the same day: both stay', async () => {
+  const { hub, a, b } = await pair();
+  a.store.put('body', { id: DAY, date: DAY, weight: 100, waist: null });
+  await b.pass(5000); b.store.put('body', { id: DAY, date: DAY, weight: null, waist: 95 });
+  await a.sync.syncNow(); await b.sync.syncNow(); await a.sync.syncNow();
+  for (const { [DAY]: r } of [hub.data.body, a.store.state.body, b.store.state.body]) assert.deepEqual([r.weight, r.waist], [100, 95]);
+  // Put right on one and deleted later on the other: it goes.
+  await a.pass(1000); a.store.put('body', { id: DAY, date: DAY, weight: 101, waist: 95 });
+  await b.pass(9000); b.store.remove('body', DAY);
+  await b.sync.syncNow(); await a.sync.syncNow(); await b.sync.syncNow();
+  assert.deepEqual([hub.data.body[DAY].del, a.store.state.body[DAY].del, b.store.state.body[DAY].del], [true, true, true]);
 });
 await test('a tick here, then unticked elsewhere, stays unticked', async () => {
   const { a, b } = await pair();
@@ -275,6 +297,29 @@ await test('a request that never answers is given up after 25 seconds, and the n
   assert.equal(hub.data.days[DAY].done.gymsetup, true);
   assert.equal(a.sync.syncStatus().state, 'ok');
 });
+await test('coming back while a dead request is still being waited for: it goes again as soon as that is given up', async () => {
+  const { hub, a } = await pair();
+  hub.on = () => new Promise(() => {});
+  a.tick('gymsetup'); const going = a.sync.syncNow(); await a.pass(20000);
+  hub.on = null; await a.show('visible');
+  await a.pass(6000); assert.equal(await going, true);
+  assert.equal(hub.data.days[DAY].done.gymsetup, true);
+});
+await test('a sync that failed with something to send goes again every minute until it is sent, and no more', async () => {
+  const { hub, a } = await pair();
+  hub.on = async () => { throw new Error('offline'); };
+  a.tick('gymsetup'); await a.pass(3100); assert.equal(a.sync.syncStatus().state, 'error');
+  hub.log.length = 0; await a.pass(50000); assert.equal(hub.log.length, 0);
+  await a.pass(10000); assert.equal(hub.log.length, 1);
+  hub.on = null; await a.pass(60000);
+  assert.deepEqual([a.sync.syncStatus().state, hub.data.days[DAY].done.gymsetup], ['ok', true]);
+  hub.log.length = 0; await a.pass(300000); assert.deepEqual([hub.log, a.timers.size], [[], 0]);
+  // Only looking, with nothing to send, it waits to be asked. Nor does a wrong token get better by itself.
+  hub.on = async () => { throw new Error('offline'); };
+  await assert.rejects(a.sync.syncNow()); assert.equal(a.timers.size, 0);
+  hub.on = (what, answer, reply) => reply(401, '{}');
+  a.tick('checkin'); await a.pass(3100); assert.deepEqual([a.sync.syncStatus().state, a.timers.size], ['error', 0]);
+});
 await test('when: 3 seconds after the last change, at once when hidden with something waiting, on coming back, and online', async () => {
   const { hub, a } = await pair();
   a.tick('gymsetup'); await a.pass(2000); a.tick('checkin'); await a.pass(2900);
@@ -320,17 +365,16 @@ await test('the page closes at any step: nothing is lost on either device', asyn
 });
 await test('a save that arrived after the page closed is not sent again over a later change', async () => {
   for (const landed of [true, false]) {
-    const { hub, a, b } = await pair({ weeks: { '2027-01-11': { id: '2027-01-11', goals: [], spend: null, t: 3 } } });
-    const spend = (d, v) => d.store.put('weeks', { id: '2027-01-11', goals: [], spend: v });
-    spend(a, 50);
+    const { hub, a, b } = await pair();
+    a.tick('gymsetup');
     hub.on = (what, answer) => { if (what !== 'PUT') return answer(); if (landed) answer(); return new Promise(() => {}); };
     a.sync.syncNow().catch(() => {}); await settle();
     hub.on = null; const again = await a.reopen();
-    await b.sync.syncNow(); await b.pass(60000); spend(b, 60); await b.sync.syncNow();
+    await b.sync.syncNow(); await b.pass(60000); b.tick('gymsetup', false); b.tick('checkin'); await b.sync.syncNow();
     await again.sync.syncNow(); await b.sync.syncNow();
-    // Known to have arrived: the 60 was typed knowing about the 50. Never arrived: two changes at once, and one is kept on both.
-    assert.equal(b.store.state.weeks['2027-01-11'].spend, landed ? 60 : 50);
-    assert.equal(again.store.state.weeks['2027-01-11'].spend, landed ? 60 : 50);
+    // Known to have arrived: it was seen on the other device and taken off again. Never arrived: it still has to go.
+    const done = landed ? ['checkin', 'walk_am'] : ['checkin', 'gymsetup', 'walk_am'];
+    assert.deepEqual([b.done(), again.done()], [done, done]);
   }
 });
 await test('storage full: the base goes rather than get ahead of the data, and the change still reaches GitHub', async () => {
@@ -367,6 +411,8 @@ await test('refusals say what to do, and a busy GitHub is not called a bad token
   a.tick('gymsetup');
   put(403); await assert.rejects(a.sync.syncNow(), /Read and write/);
   put(429); await assert.rejects(a.sync.syncNow(), /for the moment/);
+  hub.on = (what, answer, reply) => (what === 'PUT' ? reply(403, '{"message":"You have exceeded a secondary rate limit. Please wait."}') : answer());
+  await assert.rejects(a.sync.syncNow(), /for the moment/);
   put(500); await assert.rejects(a.sync.syncNow(), /returned 500 when saving/);
   hub.on = (what, answer, reply) => reply(401, '{}'); await assert.rejects(a.sync.syncNow(), /does not recognise this token/);
 });

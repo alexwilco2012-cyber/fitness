@@ -1035,15 +1035,18 @@ const actions = {
 
 // ---------- events ----------
 
-// The second tap of a double tap is dropped where it would do harm: logging the same food again, or
-// deleting the next thing on the list, which has just moved up under the finger.
-const ONCE = /^(food-add|food-add-product|food-again|nc-save|start)$|-del$/;
-let lastTap = { act: '', what: '', at: -1e3 };
-function doubleTap({ dataset: { act, t = '' } }) {
-  if (!ONCE.test(act)) return false;
+// The second tap of a double tap is dropped where it would do harm: logging the same food again,
+// deleting the next thing on the list, which has just moved up under the finger, or taking a tick
+// straight off again. Two boxes ticked quickly one after the other both count.
+const ONCE = /^(food-add|food-add-product|food-again|nc-save|start)$|-del$/, TICK = /tick$/;
+let lastTap = { act: '', what: '', at: -1e3, x: 0, y: 0 };
+function doubleTap({ dataset: { act, t = '' } }, { clientX: x, clientY: y, detail }) {
+  const tick = TICK.test(act);
+  if (!tick && !ONCE.test(act)) return false;
   const now = performance.now(), gap = now - lastTap.at; // unlike the clock, this never goes back
-  if (act === lastTap.act && (gap < 500 || (gap < 1000 && t === lastTap.what && !act.endsWith('-del')))) return true;
-  lastTap = { act, what: t, at: now };
+  if (act === lastTap.act && (tick ? detail && gap < 350 && Math.hypot(x - lastTap.x, y - lastTap.y) < 24
+    : gap < 500 || (gap < 1000 && t === lastTap.what && !act.endsWith('-del')))) return true;
+  lastTap = { act, what: t, at: now, x, y };
   return false;
 }
 
@@ -1055,7 +1058,7 @@ document.addEventListener('click', e => {
   // The Today tab always means today, even after browsing to another day.
   if (e.target.closest('#tabs a[data-tab="today"]') && planDate !== today()) { planDate = today(); if (route() === 'today') render(); }
   const el = e.target.closest('[data-act]');
-  if (el && actions[el.dataset.act] && !doubleTap(el)) actions[el.dataset.act](el);
+  if (el && actions[el.dataset.act] && !doubleTap(el, e)) actions[el.dataset.act](el);
 });
 addEventListener('pointerdown', () => { pressed = true; }, true);
 for (const type of ['pointerup', 'pointercancel']) addEventListener(type, () => { pressed = false; catchUp(); }, true);

@@ -11,6 +11,7 @@ const BASE = 'fit.base'; // { repo, data, sent }: the last copy seen, and a save
 const WAIT = 3000; // from a change to sending it
 const LIMIT = 25000; // for any one request
 const TRIES = 3; // more goes when another device saves first
+const RETRY = 60000; // after a sync that failed with something to send
 
 const read = key => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
 const keep = (key, value) => localStorage.setItem(key, JSON.stringify(value));
@@ -71,7 +72,9 @@ async function call(cfg, path, take, { headers, ...options } = {}) {
       cache: 'no-store', signal: stop.signal, ...options,
       headers: { Authorization: `Bearer ${cfg.token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...headers },
     });
-    return { code: res.status, ok: res.ok, body: res.ok && take ? await take(res) : null, busy: res.status === 429 || (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0') };
+    // Asked too often, GitHub also answers 403, as it does to a token that may not do something.
+    const busy = res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || /rate limit/i.test(await res.text())));
+    return { code: res.status, ok: res.ok, body: res.ok && take ? await take(res) : null, busy };
   })();
   try { return await Promise.race([work, late]); } catch { throw new Told(OFFLINE); } finally { clearTimeout(timer); }
 }
@@ -201,8 +204,9 @@ async function work() {
       const sent = await round(cfg, () => mine === turn);
       if (again || sent !== canon(store.state)) continue; // something changed meanwhile
     } catch (err) {
-      if (mine !== turn) continue;
+      if (mine !== turn || again) continue; // asked for again meanwhile: the line may be back
       setStatus('error', err.message);
+      if (waiting && err.message.endsWith('sent later.')) { clearTimeout(timer); timer = setTimeout(quietly, RETRY); }
       throw err;
     }
     clearTimeout(timer);
