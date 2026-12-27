@@ -19,6 +19,7 @@ Everything is saved on the device. Optional sync keeps a copy in `data.json` in 
 
 - It syncs when the app opens, comes back or gets a signal, three seconds after a change, and when the app is left.
 - It reads the repo's copy first, joins it with this device's changes field by field, and uploads only when something differs. If both devices changed the same thing, the newer change wins.
+- The token runs out on a date GitHub sets. GitHub sends that date with its answers but does not let a web page read it, so it is typed in under More → Sync and kept on the device beside the token. Today warns from 14 days before, and says so once it has run out or GitHub refuses it.
 - A copy it cannot read is never saved over. Parts of the file it does not know are kept as they are.
 - Every save carries a number, `rev`, higher than any seen before. For a moment after a save GitHub can still answer with the copy before it. A lower number, or none, shows that, and for two minutes the app asks again. After that it takes what GitHub has. Anything else that saves this file has to write a higher number too.
 

@@ -217,6 +217,13 @@ details.guide ul { margin: 0 0 12px; padding-left: 20px; color: var(--muted); fo
 details.guide li + li { margin-top: 6px; }
 .status-ok { color: var(--accent-text); }
 .status-bad { color: var(--bad); }
+.status-warn { color: var(--warn); }
+.card.key { border-color: var(--warn); }
+.card.key h2 { color: var(--warn); }
+.card.key.bad { border-color: var(--bad); }
+.card.key.bad h2 { color: var(--bad); }
+#sync-card { scroll-margin-top: calc(env(safe-area-inset-top) + 14px); }
+#key-stat:empty { display: none; }
 @media (hover: hover) { .btn:hover, .chip:hover { border-color: var(--muted); } }
 
 /* movement guidance */

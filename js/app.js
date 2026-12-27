@@ -77,6 +77,8 @@ const foodDay = () => (foodDate === lastToday ? today() : foodDate);
 
 let drawn = null; // the data the page was last drawn from
 let drawnPage = '';
+let drawnKey = ''; // what it said about the sync key
+let jump = ''; // where on the next page to go to, instead of the top
 let behind = false; // something has changed since, but a form is in use
 let pressed = false; // a finger is down, so what is under it has to stay
 
@@ -94,7 +96,7 @@ function render() {
   life.refresh();
   $('#view').innerHTML = views[r]();
   putBack();
-  drawn = store.state; drawnPage = page; behind = false;
+  drawn = store.state; drawnPage = page; drawnKey = keyCard(); behind = false;
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === r));
   keepAwake();
 }
@@ -328,6 +330,7 @@ const views = {
     const d = planDate, isToday = d === t, offDay = life.holidayOn(d);
     return `<div class="head"><div><h1>${fmt(d, { weekday: 'long' })}</h1><div class="sub">${fmt(d, { day: 'numeric', month: 'long' })}${offDay ? ` · ${esc(life.holidayName(offDay))}` : ''}${isToday ? ` · ${status}` : ''}</div></div>
         <div class="datenav">${isToday ? '' : '<button class="wide" data-act="plan-today">Today</button>'}<button data-act="plan-day" data-d="-1" aria-label="Previous day">‹</button><button data-act="plan-day" data-d="1" aria-label="Next day">›</button></div></div>
+      ${keyCard()}
       ${scoreCard(d)}
       ${planCard(d)}
       ${isToday ? `${sessionCard}
@@ -538,13 +541,15 @@ const views = {
       <div class="card"><h3>Starting weights</h3>
         <p class="muted small" style="margin-bottom:8px">Only for lifts that first appear after stage 1. Enter your last working weight from Hevy and the app starts you at 70–75% of it. Everything in stage 1 starts by feel.</p>
         <table class="plain"><tr><th>Lift</th><th class="r">Last, kg</th><th class="r">Start</th></tr>${rows}</table></div>
-      <div class="card"><h3>Sync between devices</h3>
+      <div class="card" id="sync-card"><h3>Sync between devices</h3>
         <p class="muted small" style="margin-bottom:10px">Keeps your log the same on your phone and computer, saved privately in your GitHub account. Without it, everything stays on this device.</p>
         <div class="stack"><label class="field">Repo<input type="text" id="sync-repo" value="${esc(cfg.repo || 'alexwilco2012-cyber/fitness-data')}" placeholder="username/fitness-data" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
-        <label class="field">Access token<input type="password" id="sync-token" value="${esc(cfg.token)}" placeholder="github_pat_…" autocomplete="off"></label>
+        <label class="field">Sync key (GitHub access token)<input type="password" id="sync-token" value="${esc(cfg.token)}" placeholder="github_pat_…" autocomplete="off"></label>
+        <label class="field">Date the key runs out<input type="date" id="sync-expires" value="${esc(cfg.expires)}"></label>
         <div class="row"><button class="btn primary grow" data-act="sync-save">Save and sync</button>${cfg.token ? '<button class="btn danger" data-act="sync-off">Turn off</button>' : ''}</div>
         <p class="small" id="sync-stat">${syncText()}</p>
-        <details class="small muted" data-k="token"><summary>How to make the token</summary><p style="margin-top:6px">On github.com: Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token. Under Repository access choose “Only select repositories” and pick the data repo. Under Permissions set Contents to “Read and write”. Copy the token and paste it here. It is stored on this device only.</p></details></div></div>
+        <p class="small" id="key-stat">${keyText()}</p>
+        <details class="small muted" data-k="token"><summary>How to make a new key</summary><p style="margin-top:6px">On github.com: Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token. Under Repository access choose “Only select repositories” and pick the data repo. Under Permissions set Contents to “Read and write”. Copy the token and paste it here, with the expiration date GitHub shows for it, and the app will warn you two weeks before. Both are stored on this device only.</p></details></div></div>
       <div class="card"><h3>Backup</h3><div class="row"><button class="btn grow" data-act="export">Export</button><label class="btn grow">Import<input type="file" id="import-file" accept="application/json,.json" hidden></label></div></div>
       <div class="card"><h3>Programme notes</h3>${GUIDE.map((g, i) => `<details class="guide" data-k="note-${i}"><summary>${esc(g.title)}</summary><ul>${g.items.map(i => `<li>${esc(i)}</li>`).join('')}</ul></details>`).join('')}
         <details class="guide" data-k="note-stages"><summary>The stages</summary><ul>${Object.values(STAGES).map(x => `<li>${esc(x.name)}: ${x.weeks ? `${x.weeks} weeks, ` : ''}${x.days.length} days a week, ${esc(x.mins)}. ${esc(x.note)}</li>`).join('')}</ul></details></div>`;
@@ -580,6 +585,27 @@ function trainActive(s) {
     <button class="btn ghost danger block" data-act="discard" style="margin-top:8px;border-color:transparent">Discard</button>`;
 }
 
+// On Today, when the sync key is about to run out or no longer works. Nothing the rest of the time.
+function keyCard() {
+  const key = sync.keyState();
+  if (!['near', 'expired', 'refused'].includes(key?.state)) return '';
+  const day = key.expires && fmt(key.expires, { weekday: 'long', day: 'numeric', month: 'long' });
+  const near = key.state === 'near', when = key.days === 0 ? 'today' : key.days === 1 ? 'tomorrow' : `in ${key.days} days`;
+  const title = near ? `Your sync key runs out ${when}` : key.state === 'expired' ? 'Your sync key has run out' : 'Your sync key has stopped working';
+  const why = near ? `${key.days > 1 ? `The last day is ${day}. ` : ''}After that, changes made here stay on this device and do not reach your others.`
+    : `${key.state === 'expired' ? `Its last day was ${day}.` : 'GitHub no longer accepts it.'} Changes made here are kept on this device, but do not reach your others until you add a new key.`;
+  return `<div class="card key${near ? '' : ' bad'}" role="status"><h2>${title}</h2><p class="small" style="margin-top:4px">${why}</p>
+    <p class="small" style="margin-top:8px">What to do: make a new key on GitHub, then paste it in under Sync with its new date. The steps are there too.</p>
+    <button class="btn block" data-act="key-open" style="margin-top:12px">Go to Sync</button></div>`;
+}
+function keyText() {
+  const key = sync.keyState(), day = key?.expires && fmt(key.expires, { day: 'numeric', month: 'long', year: 'numeric' });
+  if (key?.state === 'undated') return '<span class="muted">Add the date the key runs out, and the app will warn you two weeks before.</span>';
+  if (key?.state === 'far') return `<span class="muted">The key runs out on ${day}.</span>`;
+  if (key?.state === 'near') return `<span class="status-warn">The key runs out on ${day}. Make a new one before then.</span>`;
+  if (key?.state === 'expired') return `<span class="status-bad">The key ran out on ${day}. Make a new one and paste it in above.</span>`;
+  return '';
+}
 function syncText() {
   const cfg = sync.syncCfg();
   if (!cfg.token || !cfg.repo) return '<span class="muted">Sync is off.</span>';
@@ -1014,12 +1040,15 @@ const actions = {
     const g = store.state.settings.goalWeight;
     if (g) { store.setSettings({ proteinMin: Math.round(g * 1.6), proteinMax: Math.round(g * 2) }); render(); }
   },
+  'key-open'() { jump = '#sync-card'; location.hash = 'settings'; },
   async 'sync-save'() {
     const repo = $('#sync-repo').value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/$/, '');
     const token = $('#sync-token').value.trim();
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !token) { alert('Enter the repo as username/repo-name, and a token.'); return; }
-    sync.setSyncCfg({ repo, token });
-    clearTyped('#sync-repo', '#sync-token');
+    // The old key's date says nothing about a new key.
+    const old = sync.syncCfg(), date = $('#sync-expires').value || null;
+    sync.setSyncCfg({ repo, token, expires: old.token && token !== old.token && date === old.expires ? null : date });
+    clearTyped('#sync-repo', '#sync-token', '#sync-expires');
     try { await sync.syncNow(); } catch { /* shown in status */ }
     render();
   },
@@ -1131,12 +1160,14 @@ document.addEventListener('change', e => {
 window.addEventListener('hashchange', () => {
   if (route() !== 'food') foodDate = today(); // a day chosen there is only for that visit
   render(); window.scrollTo(0, 0);
+  if (jump) $(jump)?.scrollIntoView({ block: 'start' });
+  jump = '';
 });
 sync.onSync(() => {
   const el = $('#sync-stat');
-  if (el) el.innerHTML = syncText();
+  if (el) { el.innerHTML = syncText(); $('#key-stat').innerHTML = keyText(); }
   // A new `state` means something arrived from another device.
-  if (store.state !== drawn) redraw();
+  if (store.state !== drawn || keyCard() !== drawnKey) redraw();
   checkRoom();
 });
 store.onSave(checkRoom);

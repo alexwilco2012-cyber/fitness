@@ -5,6 +5,7 @@
 
 import * as store from './store.js';
 import { canon, combine, highest, isOld } from './combine.js';
+import { today, daysBetween } from './util.js';
 
 const CFG = 'fit.sync';
 const BASE = 'fit.base'; // { repo, data, seen, sent }: the last copy joined, the highest save number seen (combine.js), and a save not yet known to have arrived
@@ -12,23 +13,39 @@ const WAIT = 3000; // from a change to sending it
 const LIMIT = 25000; // for any one request
 const TRIES = 3; // more goes when another device saves first
 const RETRY = 60000; // after a sync that failed with something to send
+const WARN_DAYS = 14; // how long before the key runs out the app starts to say so
 
 const read = key => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
 const keep = (key, value) => localStorage.setItem(key, JSON.stringify(value));
 const copyOf = value => JSON.parse(JSON.stringify(value));
 
 class Told extends Error {} // a message to show as it is
+class Refused extends Told {} // GitHub does not know the key: it has run out, was deleted or is mistyped
 const OFFLINE = 'No connection. Changes are kept here and sent later.';
 const UNREADABLE = 'The saved copy on GitHub is not data this app can read, so it was left alone. Changes are kept here.';
 
 // ---------- settings and status ----------
 
-export const syncCfg = () => read(CFG) || { repo: '', token: '' };
+// `expires` is the key's last day, YYYY-MM-DD, typed in by hand: GitHub sends the date with its answers, but
+// does not let a web page read it. It belongs to the key on this device, so it stays here with it.
+export const syncCfg = () => ({ repo: '', token: '', expires: null, ...read(CFG) });
 const isOn = cfg => !!(cfg.repo && cfg.token);
 let turn = 0; // goes up when the repo or token changes, so a sync already going stops there
 export function setSyncCfg(cfg) {
   try { keep(CFG, cfg); } catch { /* storage unavailable */ }
   turn++;
+  refused = false;
+}
+
+let refused = false; // GitHub has said that it does not know this key, whatever its date
+// How the key stands: null when sync is off, else { state, days, expires }. The state is 'refused', 'undated',
+// 'far', 'near' or 'expired', and `days` is how many are left, 0 on the last day.
+export function keyState() {
+  const cfg = syncCfg(), { expires } = cfg;
+  if (!isOn(cfg)) return null;
+  const days = /^\d{4}-\d\d-\d\d$/.test(expires) ? daysBetween(today(), expires) : null;
+  const state = days < 0 ? 'expired' : refused ? 'refused' : days == null ? 'undated' : days <= WARN_DAYS ? 'near' : 'far';
+  return { state, days, expires: days == null ? null : expires };
 }
 
 let status = { state: 'idle', msg: '', at: null };
@@ -86,7 +103,7 @@ const FILE = cfg => `/repos/${cfg.repo}/contents/data.json`;
 async function refusal(cfg, res, doing) {
   if (res.busy) return 'GitHub is not taking requests for the moment. Changes are kept here and sent later.';
   if (![401, 403, 404].includes(res.code)) return `GitHub returned ${res.code} when ${doing}. Changes are kept here and sent later.`;
-  if ((await call(cfg, '/user')).code === 401) return 'GitHub does not recognise this token. It may be cut short or expired. Make a new one and paste all of it.';
+  if ((await call(cfg, '/user')).code === 401) throw new Refused('GitHub does not recognise this token. It may be cut short or expired. Make a new one and paste all of it.');
   const repo = await call(cfg, `/repos/${cfg.repo}`);
   if (repo.code === 404) return `The token works but cannot see ${cfg.repo}. Check the repo name, and that this repo was the one selected when the token was made.`;
   if (repo.ok) return 'The token can see the repo but cannot save to it. Edit the token on GitHub and set Contents to "Read and write".';
@@ -213,6 +230,7 @@ async function work() {
       if (again || sent !== canon(store.state)) continue; // something changed meanwhile
     } catch (err) {
       if (mine !== turn || again) continue; // asked for again meanwhile: the line may be back
+      refused ||= err instanceof Refused; // losing the line afterwards does not make the key good again
       setStatus('error', err.message);
       waiting ||= err.behind || unsent(cfg); // when GitHub is behind there is something to fetch
       if (waiting && err.message.endsWith('sent later.')) { clearTimeout(timer); timer = setTimeout(quietly, RETRY); }
@@ -220,6 +238,7 @@ async function work() {
     }
     clearTimeout(timer);
     waiting = false;
+    refused = false;
     setStatus('ok');
     return true;
   }
