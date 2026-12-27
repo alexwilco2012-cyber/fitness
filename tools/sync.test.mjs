@@ -505,4 +505,42 @@ await test('refusals say what to do, and a busy GitHub is not called a bad token
   put(500); await assert.rejects(a.sync.syncNow(), /returned 500 when saving/);
   hub.on = (what, answer, reply) => reply(401, '{}'); await assert.rejects(a.sync.syncNow(), /does not recognise this token/);
 });
+// ---------- the key running out ----------
+const keyed = (expires, at) => device(github(start()), { at, cfg: { repo: REPO, token: 'x', ...(expires === undefined ? {} : { expires }) } });
+await test('the key: with no date, or one that is not a date, nothing is said to be running out', async () => {
+  for (const expires of [undefined, null, '', 'soon']) {
+    const a = await keyed(expires);
+    assert.deepEqual(a.sync.keyState(), { state: 'undated', days: null, expires: null });
+  }
+  assert.equal((await keyed(undefined)).sync.syncCfg().expires, null, 'a key saved by the version before has no date');
+  assert.equal((await device(github(start()), { cfg: null })).sync.keyState(), null, 'sync is off');
+});
+await test('the key: far off until 15 days before, near from 14 days to the last day, then expired', async () => {
+  const at = async (day, time = '18:00') => { const { state, days } = (await keyed('2027-04-05', `${day}T${time}:00`)).sync.keyState(); return [state, days]; };
+  assert.deepEqual(await at('2027-01-15'), ['far', 80]);
+  assert.deepEqual(await at('2027-03-21', '23:59'), ['far', 15]);
+  assert.deepEqual(await at('2027-03-22', '00:01'), ['near', 14]); // the clocks change on the 28th
+  assert.deepEqual(await at('2027-04-04'), ['near', 1]);
+  assert.deepEqual(await at('2027-04-05', '23:59'), ['near', 0]);
+  assert.deepEqual(await at('2027-04-06', '00:01'), ['expired', -1]);
+});
+await test('the key: refused by GitHub counts whatever the date says, until a sync works or a new key is saved', async () => {
+  for (const expires of [null, '2027-12-01']) {
+    const hub = github(start()), a = await device(hub, { cfg: { repo: REPO, token: 'x', expires } }), usual = expires ? 'far' : 'undated';
+    hub.on = async () => { throw new Error('offline'); };
+    await assert.rejects(a.sync.syncNow()); assert.equal(a.sync.keyState().state, usual, 'no connection is not the key');
+    hub.on = (what, answer, reply) => reply(401, '{}');
+    await assert.rejects(a.sync.syncNow(), /does not recognise/); assert.equal(a.sync.keyState().state, 'refused');
+    hub.on = async () => { throw new Error('offline'); };
+    await assert.rejects(a.sync.syncNow()); assert.equal(a.sync.keyState().state, 'refused', 'still, with no connection');
+    hub.on = null; await a.sync.syncNow(); assert.equal(a.sync.keyState().state, usual);
+    hub.on = (what, answer, reply) => reply(401, '{}'); await assert.rejects(a.sync.syncNow());
+    a.sync.setSyncCfg({ repo: REPO, token: 'y', expires: '2027-01-20' }); assert.equal(a.sync.keyState().state, 'near');
+  }
+});
+await test('the key and its date stay on the device: neither goes into the data or to the other devices', async () => {
+  const hub = github(start()), a = await device(hub, { cfg: { repo: REPO, token: 'made-up-key', expires: '2027-12-01' } });
+  a.tick('gymsetup'); await a.sync.syncNow();
+  assert.equal(/made-up-key|2027-12-01|expires/.test(hub.text + a.store.exportData()), false);
+});
 console.log(`\n${passed} passed (syncing)`);
