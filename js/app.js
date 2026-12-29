@@ -12,7 +12,7 @@ const fmt = (s, opts) => parse(s).toLocaleDateString('en-GB', opts);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const show = n => (n == null || n === '' ? '' : String(Math.round(n * 100) / 100));
 const round25 = n => Math.round(n / 2.5) * 2.5;
-const LIMITS = { height: [120, 230, 'Height in cm'], age: [18, 100, 'Age'], kcal: [500, 10000, 'Calories'] };
+const LIMITS = { height: [120, 230, 'Height in cm'], age: [18, 100, 'Age'], stepGoal: [500, life.MAX_STEPS, 'The step goal'], kcal: [500, 10000, 'Calories'] };
 const CHECK = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 
 const range = ex => (ex.lo === ex.hi ? `${ex.lo}` : `${ex.lo}–${ex.hi}`) + (ex.side ? ' each side' : '');
@@ -251,6 +251,33 @@ function weightCard() {
       <input id="w-quick" type="text" inputmode="decimal" placeholder="Today, kg" aria-label="Today's weight in kg" style="width:112px"><button class="btn primary" data-act="weight-quick">Log</button></div>
     <p class="muted small" style="margin-top:6px">${line}</p></div>`;
 }
+// Today's steps against the goal. On Progress it also shows the week, and takes a count for any day.
+function stepsCard(full) {
+  const n = life.stepsOn(today()), goal = life.stepGoal(), average = life.stepAverage();
+  const line = average ? `Average ${life.commas(average)} a day over the last seven days.` : 'Your average shows the day after your first count.';
+  const week = life.stepWeek(), top = Math.max(goal, ...week.map(d => d.n || 0));
+  const bars = week.map(d => `<div class="col${d.n >= goal ? ' full' : ''}${d.date === today() ? ' now' : ''}" role="img" aria-label="${fmt(d.date, { weekday: 'long' })}, ${d.n ? `${life.commas(d.n)} steps` : 'no count'}">
+    <small class="num">${d.n ? life.commas(d.n) : ''}</small><span class="track"><i style="height:${((d.n || 0) / top) * 100}%"></i></span><small>${fmt(d.date, { weekday: 'short' })}</small></div>`).join('');
+  return `<div class="card"><div class="row between"><h3 style="margin:0">Steps today</h3>${full ? '' : '<a class="link small" href="#progress">Week</a>'}</div>
+    <div class="row" style="margin-top:8px"><div class="grow"><span class="big num">${n ? life.commas(n) : '–'}</span> <span class="muted">of ${life.commas(goal)}</span></div>
+      ${full ? '' : '<input id="s-quick" type="text" inputmode="numeric" placeholder="Steps" aria-label="Today’s steps" style="width:112px"><button class="btn primary" data-act="steps-quick">Log</button>'}</div>
+    <div class="bar${n >= goal ? ' hit' : ''}"><i style="width:${Math.min(100, ((n || 0) / goal) * 100)}%"></i></div>
+    <p class="muted small" style="margin-top:8px">${line}</p>
+    ${full ? `<div class="wkbars" style="margin-top:12px">${bars}</div>
+    <input id="s-count" type="text" inputmode="numeric" placeholder="Type a count" aria-label="Steps" style="margin-top:12px">
+    <div class="row" style="margin-top:10px"><input id="s-date" type="date" value="${today()}"${life.started(today()) ? ` min="${START}"` : ''} max="${today()}" aria-label="Date of the steps"><button class="btn primary" data-act="steps-save">Save</button></div>
+    <p class="muted small" style="margin-top:8px">If your iPhone counted more that day, its count is used. Enter 0 to take off a number you typed.</p>` : ''}</div>`;
+}
+function saveSteps(input, date) {
+  const n = life.readSteps(input.value);
+  if (n == null) { alert(`Enter the steps as a whole number, up to ${life.commas(life.MAX_STEPS)}.`); input.focus(); return false; }
+  if (date > today()) { alert('That day has not come yet.'); return false; }
+  if (life.started(today()) && !life.started(date)) { alert(`Choose a date from ${startDay()} on.`); return false; }
+  store.put('steps', life.stepRec(date, 'typed', n));
+  const now = life.stepsOn(date);
+  if (n && now > n) note('steps', `Your iPhone counted more, ${life.commas(now)}, so that is the one shown.`, 'OK', 'note-ok', 6000);
+  return true;
+}
 function weightStats() {
   const w = counted().filter(b => b.weight);
   if (!w.length) return '';
@@ -334,6 +361,7 @@ const views = {
       ${gameCard(false)}
       ${nutritionCard(t, true)}
       ${weightCard()}
+      ${stepsCard(false)}
       ${tips.length ? `<div class="card"><h3>Keep in mind</h3><div class="stack small">${tips.map(x => `<p>${esc(x)}</p>`).join('')}</div></div>` : ''}` : ''}`;
   },
 
@@ -444,12 +472,12 @@ const views = {
   },
 
   food() {
-    const entries = store.list('food').filter(f => f.date === foodDate).sort((a, b) => a.t - b.t), { total } = life.foodTotals(foodDate);
+    const entries = store.list('food').filter(f => f.date === foodDate).sort((a, b) => a.t - b.t);
     const favs = store.list('favs').sort((a, b) => a.name.localeCompare(b.name));
     const favNames = new Set(favs.map(f => f.name));
     const recent = [];
     for (const f of store.list('food').sort((a, b) => b.t - a.t)) {
-      if (f.id.startsWith('nc-') || favNames.has(f.name) || recent.some(r => r.name === f.name)) continue;
+      if (favNames.has(f.name) || recent.some(r => r.name === f.name)) continue;
       recent.push(f);
       if (recent.length >= 8) break;
     }
@@ -459,10 +487,9 @@ const views = {
     return `<div class="head"><div><h1>Food</h1><div class="sub">${label}</div></div>
         <div class="datenav"><button data-act="food-day" data-d="-1" aria-label="Previous day">‹</button><button data-act="food-day" data-d="1" aria-label="Next day" ${foodDate >= today() ? 'disabled' : ''}>›</button></div></div>
       ${nutritionCard(foodDate, false)}
-      <button class="btn primary block" data-act="food-open" style="margin-bottom:8px">Add food</button>
-      <button class="btn block" data-act="nc-open" style="margin-bottom:12px">Enter the day’s totals from Nutracheck</button>
+      <button class="btn primary block" data-act="food-open" style="margin-bottom:12px">Add food</button>
       ${chips ? `<div class="card"><h3>Tap to add again</h3><div class="chips">${chips}</div></div>` : ''}
-      <div class="card"><h3>Logged</h3>${total && entries.length > 1 ? '<p class="muted small" style="margin-bottom:4px">The Nutracheck total is for the whole day, so the other items here are not added on top.</p>' : ''}${entries.map(f => `<div class="item"><div class="grow"><div class="name">${esc(f.name)}</div></div>
+      <div class="card"><h3>Logged</h3>${entries.map(f => `<div class="item"><div class="grow"><div class="name">${esc(f.name)}</div></div>
         <div class="val">${f.kcal} kcal<br><span class="muted">${show(f.protein)} g protein</span></div>
         <button class="icon-btn" data-act="food-del" data-id="${f.id}" aria-label="Remove ${esc(f.name)}">×</button></div>`).join('') || '<p class="muted small">Nothing logged for this day. Protein first, while the appetite lasts.</p>'}</div>`;
   },
@@ -492,6 +519,7 @@ const views = {
         <div class="grid2"><label class="field">Weight, kg<input id="b-weight" type="text" inputmode="decimal" placeholder="${latest?.weight ? show(latest.weight) : ''}"></label>
         <label class="field">Waist at navel, cm<input id="b-waist" type="text" inputmode="decimal" placeholder="${latest?.waist ? show(latest.waist) : ''}"></label></div>
         <div class="row" style="margin-top:10px"><input id="b-date" type="date" value="${today()}"${begun ? ` min="${START}"` : ''} max="${today()}" aria-label="Date"><button class="btn primary" data-act="body-save">Save</button></div></div>
+      ${stepsCard(true)}
       <div class="card"><h3>Body weight, kg</h3>${weightStats()}${lineChart(weight, 'kg', weight.length > 1 ? store.state.settings.goalWeight : null)}</div>
       <div class="card"><h3>Waist, cm</h3>${lineChart(waist, 'cm')}</div>
       <div class="card"><h3>Heaviest set per session, kg</h3>
@@ -526,6 +554,7 @@ const views = {
         <div class="grid2" style="margin-top:10px"><label class="field">Protein from, g<input type="text" inputmode="numeric" data-set="proteinMin" value="${show(s.proteinMin)}"></label>
         <label class="field">Protein to, g<input type="text" inputmode="numeric" data-set="proteinMax" value="${show(s.proteinMax)}"></label></div>
         <p class="muted small" style="margin-top:6px">1.6–2.0 g per kg of goal weight is ${s.goalWeight ? `${Math.round(s.goalWeight * 1.6)}–${Math.round(s.goalWeight * 2)} g` : 'worked out once a goal weight is set'}. <button class="btn sm ghost" data-act="protein-auto">Use that</button></p>
+        <label class="field" style="margin-top:10px">Steps a day<input type="text" inputmode="numeric" data-set="stepGoal" value="${show(s.stepGoal)}" placeholder="${life.STEP_GOAL}"></label>
         </div>
       <div class="card"><h3>Calories</h3>
         <div class="grid2"><label class="field">Height, cm<input type="text" inputmode="decimal" data-set="height" value="${show(s.height)}"></label>
@@ -616,15 +645,6 @@ function drawSheet(el) {
       <div>${w.lines.map(([label, pts]) => `<div class="tl"><div class="grow"><div class="nm">${esc(label)}</div></div>${pts ? `<span class="pill">+${pts}</span>` : ''}</div>`).join('')}</div>
       <p class="muted small">${esc(w.foot)}</p>
       <button class="btn primary block" data-act="sheet-close">Done</button></div>`;
-    return;
-  }
-  if (sheet.nc) {
-    el.innerHTML = `<div class="panel stack" role="dialog" aria-label="Nutracheck totals">
-      <div class="row between"><h2>Nutracheck totals${onDay(sheet.date)}</h2><button class="icon-btn" data-act="sheet-close" aria-label="Close">×</button></div>
-      <p class="muted small">Keep logging food in Nutracheck, then copy the day’s two numbers from its diary here. Entering them again later replaces the earlier figures, so the day is never counted twice.</p>
-      <div class="grid2"><label class="field">Calories, kcal<input type="text" inputmode="numeric" data-sh="kcal" value="${esc(sheet.kcal)}"></label>
-      <label class="field">Protein, g<input type="text" inputmode="decimal" data-sh="protein" value="${esc(sheet.protein)}"></label></div>
-      <button class="btn primary block" data-act="nc-save">Save totals</button></div>`;
     return;
   }
   if (sheet.product) {
@@ -942,18 +962,6 @@ const actions = {
     sheet = { tab: 'quick', name: '', kcal: '', protein: '', fav: false, q: '', results: null, loading: false, err: '', product: null, grams: '' };
     renderSheet();
   },
-  'nc-open'() {
-    const date = foodDay(), prev = store.state.food[`nc-${date}`];
-    const live = prev && !prev.del ? prev : null;
-    sheet = { nc: true, date, kcal: live ? String(live.kcal) : '', protein: live ? String(live.protein) : '' };
-    renderSheet();
-  },
-  'nc-save'() {
-    const kcal = toNum(sheet.kcal), protein = toNum(sheet.protein || 0);
-    if (kcal == null || protein == null) { alert('Enter the calorie total, and the protein as a number.'); return; }
-    store.put('food', { id: `nc-${sheet.date}`, date: sheet.date, name: 'Nutracheck day total', kcal: Math.round(kcal), protein: Math.round(protein * 10) / 10 });
-    sheet = null; renderSheet(); render();
-  },
   'sheet-close'() { sheet = null; renderSheet(); },
   'sheet-tab'(el) { sheet.tab = el.dataset.tab; renderSheet(); },
   'food-add'() {
@@ -1008,6 +1016,18 @@ const actions = {
     clearTyped('#w-quick'); el.focus();
     render();
   },
+  'steps-quick'(el) {
+    const input = $('#s-quick');
+    if (!input.value.trim()) { input.focus(); return; }
+    if (!saveSteps(input, today())) return;
+    clearTyped('#s-quick'); el.focus();
+    render();
+  },
+  'steps-save'(el) {
+    if (!saveSteps($('#s-count'), $('#s-date').value || today())) return;
+    clearTyped('#s-count', '#s-date'); el.focus();
+    render();
+  },
   'body-del'(el) { removeOne('body', el, 'Measurement deleted'); },
 
   'protein-auto'() {
@@ -1038,7 +1058,7 @@ const actions = {
 // The second tap of a double tap is dropped where it would do harm: logging the same food again,
 // deleting the next thing on the list, which has just moved up under the finger, or taking a tick
 // straight off again. Two boxes ticked quickly one after the other both count.
-const ONCE = /^(food-add|food-add-product|food-again|nc-save|start)$|-del$/, TICK = /tick$/;
+const ONCE = /^(food-add|food-add-product|food-again|start)$|-del$/, TICK = /tick$/;
 let lastTap = { act: '', what: '', at: -1e3, x: 0, y: 0 };
 function doubleTap({ dataset: { act, t = '' } }, { clientX: x, clientY: y, detail }) {
   const tick = TICK.test(act);

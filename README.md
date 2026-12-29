@@ -10,6 +10,7 @@ One phone-first app for the day: the daily plan with points and streaks, weekly 
 - **Train**: your rank, streak and shields, then the sessions for the current stage with sets, reps, rests and setup notes. It fills in the weights from last time, tells you when to add weight, and runs the rest timer.
 - **Stages**: the plan starts at two short sessions a week and grows. The app moves you up when enough sessions are done, and repeats the stage when they are not. Nothing about the game is stored: it is worked out from the session log.
 - **Food**: quick add, favourites, tap to add again, and a product search (Open Food Facts).
+- **Steps**: each day's count against a goal, with the week and the average. The HQ iPhone app fills it in from the phone's own counter, and a count can be typed in. Steps earn no points.
 - **Progress**: body weight, waist, heaviest set per lift, sessions by week, and the two review checklists.
 - **More**: targets (the calorie target is worked out from height, age, goal weight and the latest weigh-in, unless you type your own), rank rewards, starting weights for lifts that appear after stage 1, sync, backup, and the programme notes.
 

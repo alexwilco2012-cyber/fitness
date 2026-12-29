@@ -5,12 +5,12 @@
 import { today, addDays } from './util.js';
 
 const KEY = 'fit.v1';
-const COLLECTIONS = ['sessions', 'food', 'favs', 'body', 'days', 'weeks', 'admin'];
+const COLLECTIONS = ['sessions', 'food', 'favs', 'body', 'days', 'weeks', 'admin', 'steps'];
 
 const blank = () => ({
   v: 1,
-  settings: { t: 0, kcal: null, proteinMin: 175, proteinMax: 220, goalWeight: 110, height: null, age: null, activity: null, pace: null, lastWeights: {}, reviews: {}, budget: 104, target: null, reward: '' },
-  sessions: {}, food: {}, favs: {}, body: {}, days: {}, weeks: {}, admin: {},
+  settings: { t: 0, kcal: null, proteinMin: 175, proteinMax: 220, goalWeight: 110, height: null, age: null, activity: null, pace: null, lastWeights: {}, reviews: {}, budget: 104, target: null, reward: '', stepGoal: null },
+  sessions: {}, food: {}, favs: {}, body: {}, days: {}, weeks: {}, admin: {}, steps: {},
 });
 
 function read(key) {

@@ -4,7 +4,7 @@
 
 import { SETUP, START, WEEKS, STAGES, SESSIONS, RANKS } from './programme.js';
 import * as store from './store.js';
-import { iso, parse, today, addDays, daysBetween } from './util.js';
+import { iso, parse, today, addDays, daysBetween, toNum } from './util.js';
 
 export const GOAL_PTS = 20;
 export const LEVEL_PTS = 300;
@@ -63,10 +63,7 @@ function fillWeek(monday, days, byDate) {
 export function refresh() {
   const food = {}, byDate = {};
   for (const f of store.list('food')) {
-    const sum = food[f.date] ||= { kcal: 0, protein: 0, total: false };
-    if (sum.total) continue;
-    // Nutracheck's figure is for the whole day, so anything else logged that day is already in it.
-    if (f.id === `nc-${f.date}`) { sum.kcal = sum.protein = 0; sum.total = true; }
+    const sum = food[f.date] ||= { kcal: 0, protein: 0 };
     sum.kcal += f.kcal || 0; sum.protein += f.protein || 0;
   }
   const log = store.list('sessions').filter(s => s.end).sort((a, b) => a.start - b.start);
@@ -138,10 +135,10 @@ export function game() {
   const next = RANKS.find(r => r.at > total) || null;
   return { total, streak, best, shields, used, rank, next, toShield: SHIELD_EVERY - (total % SHIELD_EVERY) };
 }
-// What was eaten on a day, as of the last refresh(). `total` is true when it is Nutracheck's figure.
+// What was eaten on a day, as of the last refresh().
 export function foodTotals(date) {
   const f = idx.food[date];
-  return { kcal: Math.round(f?.kcal || 0), protein: Math.round(f?.protein || 0), total: !!f?.total };
+  return { kcal: Math.round(f?.kcal || 0), protein: Math.round(f?.protein || 0) };
 }
 export const isAgain = date => date >= START && blockAt(date).again;
 
@@ -286,6 +283,31 @@ export function holidayWhen(h, now = today()) {
   return `on now, ${left} more day${left === 1 ? '' : 's'}`;
 }
 
+// ---------- steps ----------
+// One record a day. `phone` is what the iPhone counted and `typed` what was entered by hand. They are kept
+// apart, so neither can wipe out the other when two devices sync, and the higher one is the day's count.
+
+export const STEP_GOAL = 8000; // used until another goal is typed in
+export const MAX_STEPS = 100000;
+export const stepGoal = () => Math.round(store.state.settings.stepGoal) || STEP_GOAL;
+const stepDay = date => { const r = store.state.steps[date]; return r && !r.del ? r : null; };
+// A day's steps, or null when there is no count for it.
+export const stepsOn = date => { const r = stepDay(date); return Math.max(r?.phone || 0, r?.typed || 0) || null; };
+// The day's record with one of the two counts changed. A typed 0 takes the typed count off.
+export const stepRec = (date, kind, n) => ({ phone: null, typed: null, ...stepDay(date), id: date, date, [kind]: n || null });
+// A typed count, or null when it is not a whole number that could be one.
+export function readSteps(text) {
+  const n = toNum(text);
+  return Number.isInteger(n) && n >= 0 && n <= MAX_STEPS ? n : null;
+}
+// The seven days up to `end`, oldest first.
+export const stepWeek = (end = today()) => [6, 5, 4, 3, 2, 1, 0].map(i => { const date = addDays(end, -i); return { date, n: stepsOn(date) }; });
+// The average over the seven days before today, leaving out days with no count. Today is not over yet.
+export function stepAverage() {
+  const counts = stepWeek(addDays(today(), -1)).filter(d => d.n && started(d.date)).map(d => d.n);
+  return counts.length ? Math.round(counts.reduce((a, b) => a + b, 0) / counts.length) : null;
+}
+
 // ---------- calories ----------
 // Mifflin-St Jeor (the version for men) for the energy used at rest, times how active the days are,
 // less a daily cut until the goal weight is reached. Worked out from the latest weigh-in, never saved,
@@ -307,7 +329,7 @@ export const paceNow = () => PACE.find(p => p.id === store.state.settings.pace) 
 const KCAL_PER_KG = 7700;
 const within = (v, lo, hi) => typeof v === 'number' && v >= lo && v <= hi;
 const to50 = n => Math.round(n / 50) * 50;
-const commas = n => String(n).replace(/\B(?=(\d{3})+$)/g, ',');
+export const commas = n => String(n).replace(/\B(?=(\d{3})+$)/g, ',');
 
 // { kcal, floored, keep, weight, weekly } or, when something is missing, { need: [what is missing] }.
 export function calorieSum() {

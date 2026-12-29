@@ -11,7 +11,7 @@ export function canon(v) {
   return JSON.stringify(v) ?? 'null';
 }
 
-const BY_FIELD = new Set(['settings', 'days', 'weeks', 'admin', 'body']); // other records are joined whole, newest first
+const BY_FIELD = new Set(['settings', 'days', 'weeks', 'admin', 'body', 'steps']); // other records are joined whole, newest first
 const same = (a, b) => canon(a ?? null) === canon(b ?? null);
 const isObject = v => v && typeof v === 'object' && !Array.isArray(v);
 const bare = ({ t, ...rest }) => rest;

@@ -15,10 +15,11 @@ globalThis.Date = class extends RealDate {
 const store = await import('../js/store.js');
 const life = await import('../js/life.js');
 const prog = await import('../js/programme.js');
+const { combine } = await import('../js/combine.js');
 const { addDays, toNum } = await import('../js/util.js');
 
 let n = 0;
-const reset = () => { for (const c of ['sessions', 'food', 'days', 'weeks', 'admin']) store.state[c] = {}; };
+const reset = () => { for (const c of ['sessions', 'food', 'days', 'weeks', 'admin', 'steps']) store.state[c] = {}; };
 const at = d => { now = d; life.refresh(); };
 const train = (date, extra = {}) => {
   const id = `s${n++}`, start = new RealDate(`${date}T17:45:00`).getTime();
@@ -341,17 +342,43 @@ test('a new points target counts from its own week, and settings with no history
   at('2027-01-18'); store.setSettings({ target: 300 }); // a Monday: last week keeps its own
   assert.deepEqual([life.weekTarget('2027-01-04'), life.weekTarget('2027-01-11'), life.weekTarget('2027-01-18')], [usual, 200, 300]);
 }));
-test('a Nutracheck total is the whole day, for the screen and the points', () => withSettings({ proteinMin: 100 }, () => {
-  const d = '2027-01-12', eat = (id, kcal, protein, date = d) => { store.state.food[id] = { id, date, name: id, kcal, protein, t: 1 }; };
+test('a day’s food is added up, for the screen and the points', () => withSettings({ proteinMin: 100 }, () => {
+  const d = '2027-01-12', eat = (id, kcal, protein) => { store.state.food[id] = { id, date: d, name: id, kcal, protein, t: 1 }; };
   eat('a', 300, 40); eat('b', 200.4, 30.4); at(d);
-  assert.deepEqual(life.foodTotals(d), { kcal: 500, protein: 70, total: false });
-  eat(`nc-${d}`, 1900, 90); eat('c', 100, 50); at(d);
-  assert.deepEqual(life.foodTotals(d), { kcal: 1900, protein: 90, total: true });
-  assert.equal(life.tasksFor(d).find(k => k.id === 'protein').auto, false, '90 of 100, not 210');
-  store.remove('food', `nc-${d}`); life.refresh();
-  assert.deepEqual(life.foodTotals(d), { kcal: 600, protein: 120, total: false });
-  assert.deepEqual(life.foodTotals('2027-01-13'), { kcal: 0, protein: 0, total: false });
+  assert.deepEqual(life.foodTotals(d), { kcal: 500, protein: 70 });
+  assert.equal(life.tasksFor(d).find(k => k.id === 'protein').auto, false);
+  eat('c', 100, 50); at(d);
+  assert.deepEqual(life.foodTotals(d), { kcal: 600, protein: 120 });
+  assert.equal(life.tasksFor(d).find(k => k.id === 'protein').auto, true);
+  assert.deepEqual(life.foodTotals('2027-01-13'), { kcal: 0, protein: 0 });
 }));
+test('steps: the higher of the phone and the typed count, the week, the average and the goal', () => withSettings({ stepGoal: null }, () => {
+  at('2026-12-29');
+  const put = (d, kind, n) => store.put('steps', life.stepRec(d, kind, n));
+  assert.deepEqual([life.stepsOn('2026-12-29'), life.stepAverage(), life.stepGoal()], [null, null, 8000]);
+  put('2026-12-29', 'typed', 5000); put('2026-12-29', 'phone', 4000);
+  assert.equal(life.stepsOn('2026-12-29'), 5000);
+  put('2026-12-29', 'phone', 6200);
+  assert.equal(life.stepsOn('2026-12-29'), 6200);
+  put('2026-12-29', 'typed', 9000); put('2026-12-29', 'typed', 0);
+  assert.equal(life.stepsOn('2026-12-29'), 6200, 'a typed 0 leaves the phone’s count');
+  assert.equal(life.stepAverage(), null, 'today is not over');
+  put('2026-12-28', 'phone', 10000); put('2026-12-26', 'typed', 5000); put('2026-12-20', 'typed', 90000);
+  assert.equal(life.stepAverage(), 7500, 'days with no count, and before the start, are left out');
+  assert.deepEqual(life.stepWeek().map(d => d.n), [null, null, null, 5000, null, 10000, 6200]);
+  assert.deepEqual(['8,500', '8500 steps', ' 0 ', '8.5', '8,5', '-3', 'abc', '', '100001'].map(life.readSteps), [8500, 8500, 0, null, null, null, null, null, null]);
+  store.setSettings({ stepGoal: 10000 }); assert.equal(life.stepGoal(), 10000);
+  const pts = life.maxFor('2026-12-29'); store.state.steps = {}; assert.equal(life.maxFor('2026-12-29'), pts);
+}));
+test('steps from the phone and typed elsewhere are both kept when two devices sync', () => {
+  const rec = (phone, typed, t) => ({ id: 'd', date: 'd', phone, typed, t }), copy = steps => ({ settings: { t: 1 }, steps });
+  const mine = copy({ d: rec(6000, null, 30) });
+  combine(copy({ d: rec(4000, null, 10) }), mine, copy({ d: rec(4000, 9000, 20) }));
+  assert.deepEqual(pick(mine.steps.d, 'phone', 'typed'), { phone: 6000, typed: 9000 });
+  const updated = copy({}); // a device whose last copy is from before steps were kept
+  combine({ settings: { t: 1 } }, updated, copy({ d: rec(4000, 9000, 20) }));
+  assert.equal(updated.steps.d.typed, 9000);
+});
 test('a session left open has no length', () => {
   const s = mins => ({ start: 1e12, end: 1e12 + mins * 6e4 });
   assert.deepEqual([s(0.2), s(27.4), s(240), s(241), s(2875), { start: 1e12, end: null }].map(life.sessionMins), [1, 27, 240, null, null, null]);
